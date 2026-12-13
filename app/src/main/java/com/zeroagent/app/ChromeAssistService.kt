@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.provider.MediaStore
 import android.os.Environment
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
