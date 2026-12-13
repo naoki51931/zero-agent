@@ -123,13 +123,14 @@ class ChromeAssistService : AccessibilityService() {
         return queries
     }
 
-    private fun xNodes(): List<AccessibilityNodeInfo> {
+    private fun xNodes(includePasswordMarkers: Boolean = false): List<AccessibilityNodeInfo> {
         val root = rootInActiveWindow ?: return emptyList()
         if (root.packageName?.toString() != "com.twitter.android") { root.recycle(); return emptyList() }
         val found = mutableListOf<AccessibilityNodeInfo>()
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
             if (depth > 20 || found.size >= 180 || !node.isVisibleToUser) return
-            if (!node.isPassword && (node.isClickable || node.isEditable || node.text != null || node.contentDescription != null))
+            if ((includePasswordMarkers && node.isPassword && node.isVisibleToUser) ||
+                (!node.isPassword && (node.isClickable || node.isEditable || node.text != null || node.contentDescription != null)))
                 found.add(AccessibilityNodeInfo.obtain(node))
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
@@ -145,54 +146,35 @@ class ChromeAssistService : AccessibilityService() {
     private fun xLabel(n: AccessibilityNodeInfo) =
         listOfNotNull(n.text?.toString(), n.contentDescription?.toString()).joinToString(" ").trim()
 
-    /** Click the X search entry or the search field, including clickable parents of labels. */
-    private fun xClickSearch(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        try {
-            if (root.packageName?.toString() != "com.twitter.android") return false
-            val labelPattern = Regex(
-                "(?i)(?:検索|search|explore|虫眼鏡|search twitter|search x)"
-            )
-            fun clickTarget(node: AccessibilityNodeInfo): Boolean {
-                var parent: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
-                repeat(4) {
-                    val current = parent ?: return false
-                    if (current.isVisibleToUser && current.isClickable && !current.isEditable) {
-                        val ok = current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        current.recycle()
-                        parent = null
-                        return ok
-                    }
-                    parent = current.parent
-                    current.recycle()
-                }
-                parent?.recycle()
-                return false
-            }
-            fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
-                if (depth > 22 || !node.isVisibleToUser) return false
-                val label = xLabel(node)
-                if (!node.isPassword && label.length <= 100 && labelPattern.containsMatchIn(label)) {
-                    if (clickTarget(node)) return true
-                }
-                for (i in 0 until node.childCount) {
-                    val child = node.getChild(i) ?: continue
-                    try { if (visit(child, depth + 1)) return true }
-                    finally { child.recycle() }
-                }
-                return false
-            }
-            return visit(root, 0)
-        } finally { root.recycle() }
+    private inline fun <T> withXSearchNodes(read: (List<AccessibilityNodeInfo>, List<XSearchEvidence.Node>) -> T): T {
+        val items = xNodes(includePasswordMarkers = true)
+        return try {
+            read(items, items.map { node ->
+                if (node.isPassword) XSearchEvidence.Node(password = true)
+                else XSearchEvidence.Node(
+                    resourceId = node.viewIdResourceName.orEmpty(),
+                    hint = node.hintText?.toString().orEmpty(),
+                    text = node.text?.toString().orEmpty(),
+                    description = node.contentDescription?.toString().orEmpty(),
+                    visible = node.isVisibleToUser, editable = node.isEditable,
+                    focused = node.isFocused, clickable = node.isClickable
+                )
+            })
+        } finally { items.forEach { it.recycle() } }
+    }
+
+    private fun xResultDestination(query: String): XSearchEvidence.Destination =
+        withXSearchNodes { _, nodes -> XSearchEvidence.destination(nodes, query) }
+
+    private fun xClickSearch(): Boolean = withXSearchNodes { items, nodes ->
+        XSearchEvidence.searchEntry(nodes)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
     }
 
     /** From a scrolled results feed, first try the visible search control, then Android back. */
-    private suspend fun xPrepareSearch(queryIndex: Int, log: XResearchLog): Boolean {
-        fun hasEditableSearch(): Boolean {
-            val items = xNodes()
-            return try { items.any { it.isEditable && !it.isPassword && it.isVisibleToUser } }
-                finally { items.forEach { it.recycle() } }
-        }
+    private suspend fun xPrepareSearch(queryIndex: Int, previousQuery: String?, log: XResearchLog): Boolean {
+        fun hasEditableSearch(): Boolean =
+            withXSearchNodes { _, nodes -> XSearchEvidence.searchField(nodes) != null }
+
         if (hasEditableSearch()) {
             log.record("search_ready", "index=" + queryIndex + "; method=editable")
             return true
@@ -211,7 +193,8 @@ class ChromeAssistService : AccessibilityService() {
         }
         // Search results may hide the search tab after scrolling. Back returns to the
         // previous X search surface; never use this fallback for the initial query.
-        if (queryIndex > 0) {
+        if (queryIndex > 0 && previousQuery != null &&
+            xResultDestination(previousQuery) == XSearchEvidence.Destination.RESULTS) {
             repeat(2) { attempt ->
                 val root = rootInActiveWindow
                 val inX = root?.packageName?.toString() == "com.twitter.android"
@@ -220,6 +203,7 @@ class ChromeAssistService : AccessibilityService() {
                     log.record("search_navigation_aborted", "X not foreground")
                     return false
                 }
+                if (xResultDestination(previousQuery) != XSearchEvidence.Destination.RESULTS) return false
                 val back = performGlobalAction(GLOBAL_ACTION_BACK)
                 log.record("search_navigation_back", "attempt=" + (attempt + 1) + "; success=" + back)
                 if (!back) return false
@@ -241,40 +225,21 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
-    private fun xFillSearch(term: String): Boolean {
-        val items = xNodes()
-        return try {
-            val edit = items.firstOrNull { it.isEditable && !it.isPassword } ?: return false
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, term)
-            }
-            edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        } finally { items.forEach { it.recycle() } }
+    private fun xFillSearch(term: String): Boolean = withXSearchNodes { items, nodes ->
+        val index = XSearchEvidence.searchField(nodes) ?: return@withXSearchNodes false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, term)
+        }
+        items[index].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun xSubmitSearch(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        if (root.packageName?.toString() != "com.twitter.android") {
-            root.recycle()
-            return false
+    private fun xSubmitSearch(query: String): Boolean = withXSearchNodes { items, nodes ->
+        val index = XSearchEvidence.confirmedInput(nodes, query) ?: return@withXSearchNodes false
+        val edit = items[index]
+        if (Build.VERSION.SDK_INT >= 30 && edit.isFocused && edit.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }) {
+            return@withXSearchNodes edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
-        val items = xNodes()
-        return try {
-            // Prefer IME search action on the focused search field.
-            val edit = items.firstOrNull { it.isEditable && it.isFocused && !it.isPassword }
-                ?: items.firstOrNull { it.isEditable && !it.isPassword }
-            if (edit != null && edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
-            // X may expose a dedicated search button. Do not click unrelated submit actions.
-            val searchButton = items.firstOrNull {
-                it.isClickable && !it.isEditable &&
-                    Regex("^(検索|Search|検索する|Search posts)$", RegexOption.IGNORE_CASE)
-                        .matches(xLabel(it))
-            }
-            searchButton?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
-        } finally {
-            items.forEach { it.recycle() }
-            root.recycle()
-        }
+        XSearchEvidence.submitButton(nodes, query)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
     }
 
     private fun xCollect(term: String): Int {
@@ -284,7 +249,7 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     /** Screenshot evidence is a page capture, not proof of a particular post. */
-    private suspend fun captureResearchEvidence(): String? {
+    private suspend fun captureResearchEvidence(query: String, token: Int): String? {
         if (Build.VERSION.SDK_INT < 30) return null
         return suspendCancellableCoroutine { continuation ->
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
@@ -293,6 +258,11 @@ class ChromeAssistService : AccessibilityService() {
                         try {
                             val buffer = result.hardwareBuffer
                             try {
+                                if (!continuation.isActive || !xResearchActive || token != xResearchToken ||
+                                    xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                                    if (continuation.isActive) continuation.resume(null)
+                                    return
+                                }
                                 val hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                                     ?: error("Cannot decode screenshot")
                                 val bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false)
@@ -411,7 +381,7 @@ class ChromeAssistService : AccessibilityService() {
                 var prepared = false
                 for (attempt in 1..3) {
                     if (!xResearchActive || token != xResearchToken) break
-                    if (xPrepareSearch(queryIndex, log)) { prepared = true; break }
+                    if (xPrepareSearch(queryIndex, terms.getOrNull(queryIndex - 1), log)) { prepared = true; break }
                     log.record("search_navigation_retry", "attempt=$attempt")
                     delay(1000L * attempt)
                 }
@@ -435,42 +405,65 @@ class ChromeAssistService : AccessibilityService() {
                     memory.record("x.com", query, "search-input", "", "", "failed", "検索欄が見つからない")
                     break
                 }
-                memory.record("x.com", query, "search-input", "", "filled", "success", "検索欄への入力が成功")
+                memory.record("x.com", query, "search-input", "", "input requested", "unknown", "入力操作を受理。確定直前に表示内容を再確認")
                 message?.text = "検索を自動確定しています"
                 delay(500)
                 if (!xResearchActive || token != xResearchToken) break
-                val beforeSubmit = screenFingerprint().orEmpty()
-                val submitted = xSubmitSearch()
-                if (!submitted) {
-                    log.record("research_stopped", "search_submit_failed")
-                    message?.text = "検索の自動確定に失敗しました。キーボードの検索を押して再実行してください"
-                    memory.record("x.com", query, "search-submit", beforeSubmit.take(80), "", "failed",
-                        "検索IMEアクション・検索ボタンが利用できない")
+                // Refuse to mistake a previous result surface for a new search.
+                if (xResultDestination(query) != XSearchEvidence.Destination.UNCONFIRMED || !xSubmitSearch(query)) {
+                    incomplete = true
+                    log.record("research_stopped", "search_input_or_submission_unconfirmed")
+                    message?.text = "検索欄の入力または検索操作を確認できませんでした"
+                    memory.record("x.com", query, "search-submit", "", "", "unknown",
+                        "検索欄の値または確定操作が未確認")
                     break
                 }
-                delay(1800)
+                var destination = XSearchEvidence.Destination.UNCONFIRMED
+                for (observation in 1..8) {
+                    delay(750L)
+                    if (!xResearchActive || token != xResearchToken) break
+                    destination = xResultDestination(query)
+                    if (destination != XSearchEvidence.Destination.UNCONFIRMED) break
+                }
                 if (!xResearchActive || token != xResearchToken) break
-                val afterSubmit = screenFingerprint().orEmpty()
-                if (beforeSubmit == afterSubmit) {
-                    log.record("research_stopped", "search_no_screen_change")
-                    message?.text = "検索結果への遷移を確認できませんでした。Xの画面を確認してください"
-                    memory.record("x.com", query, "search-submit", beforeSubmit.take(80),
-                        afterSubmit.take(80), "unknown", "検索操作後に画面変化を確認できない")
+                if (destination == XSearchEvidence.Destination.UNCONFIRMED) {
+                    incomplete = true
+                    log.record("research_stopped", "requested_query_results_unconfirmed")
+                    message?.text = "指定した語の検索結果を確認できないため収集を停止しました"
+                    memory.record("x.com", query, "search-results", "", "", "unknown",
+                        "検索結果の見出しと指定語が一致しない、または見出しが取得できない")
                     break
                 }
-                memory.record("x.com", query, "search-submit", beforeSubmit.take(80),
-                    afterSubmit.take(80), "unknown", "画面変化あり。検索結果かは収集で確認")
+                if (destination == XSearchEvidence.Destination.EMPTY) {
+                    log.record("search_empty_verified", "index=$queryIndex")
+                    message?.text = "指定した語の検索結果は0件でした"
+                    continue
+                }
+                log.record("search_results_verified", "index=$queryIndex")
                 for (page in 1..5) {
                     if (!xResearchActive || token != xResearchToken) break
+                    if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                        incomplete = true
+                        log.record("research_stopped", "result_surface_changed; page=$page")
+                        break
+                    }
                     val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
                     // A text-only gate misses image posts and cards with split accessibility labels.
-                    val screenshot = withTimeoutOrNull(12000L) { captureResearchEvidence() }
+                    val screenshot = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
                     log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
                     if (screenshot != null) capturedScreens++
                     else {
                         incomplete = true
                         log.record("capture_unavailable", "page=" + page + "; screenshot failed or timed out")
+                    }
+                    if (!xResearchActive || token != xResearchToken ||
+                        xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                        // Drop only the screenshot created by this interrupted collection.
+                        if (screenshot != null) runCatching { contentResolver.delete(android.net.Uri.parse(screenshot), null, null) }
+                        incomplete = true
+                        log.record("research_stopped", "result_surface_changed_after_capture; page=$page")
+                        break
                     }
                     val saved = if (screenshot != null) xCollect(query) else 0
                     if (screenshot != null) {
@@ -525,6 +518,8 @@ class ChromeAssistService : AccessibilityService() {
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
                     if (page < 5) {
+                        if (!xResearchActive || token != xResearchToken ||
+                            xResultDestination(query) != XSearchEvidence.Destination.RESULTS) break
                         val scrolled = scrollXResults()
                         log?.record("scroll", "page=" + page + "; success=" + scrolled)
                         if (!scrolled) {

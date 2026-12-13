@@ -56,8 +56,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 state = state,
                 resumeState = settings.get("seaartResumeState"),
                 nodes = nodes.asSequence().filter { it.isVisibleToUser }.map {
-                    val password = it.isPassword
-                    SeaArtAuthGate.VisibleNode(if (password) "" else label(it), password)
+                    SeaArtAuthGate.VisibleNode(label(it), it.isPassword)
                 }
             )
             when (decision) {
