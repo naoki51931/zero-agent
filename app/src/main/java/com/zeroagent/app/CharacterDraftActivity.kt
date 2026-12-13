@@ -83,7 +83,7 @@ class CharacterDraftActivity : Activity() {
             LocalSettings(this).put("seaartActionLog", "")
             notify("操作ログをクリアしました")
         })
-        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。生成後はSeaArtのダウンロードを自動操作します。SeaArt名を含む画像を日時で照合し、指定フォルダに投稿用コピーを作成して投稿待ちへ自動取り込みします。候補が複数の場合は手動選択してください。"))
+        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
         if (handoff.get("seaartPendingState") == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
@@ -132,6 +132,7 @@ class CharacterDraftActivity : Activity() {
                 notify(when (result.status) {
                     "imported" -> "投稿待ちに登録: " + result.detail
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
+                    "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
                     "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
                     "not_found" -> "条件に合うSeaArt画像がまだありません"
                     else -> "照合結果: " + result.status

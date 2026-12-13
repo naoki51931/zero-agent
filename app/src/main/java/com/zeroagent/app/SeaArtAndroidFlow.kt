@@ -28,7 +28,11 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         if (state.isBlank()) return
         val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
         if (since <= 0 || System.currentTimeMillis() - since > 15 * 60_000L) {
-            settings.put("seaartPendingState", ""); return
+            if (state in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
+                settings.put("seaartLastError", "今回の画像または保存を確認できず時間切れです。自動再送は行いません")
+                settings.put("seaartPendingState", "generation_result_unknown")
+            } else if (!state.endsWith("_unknown")) settings.put("seaartPendingState", "")
+            return
         }
         // No LoRA requested: this is a configuration decision, not a UI
         // interaction. Skip before accessing Chrome's accessibility root,
@@ -51,28 +55,32 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             walk(root, 0)
             if (nodes.none { label(it).contains("SeaArt", true) || label(it).contains("seaart.ai", true) }) { trace("SeaArt marker missing state=$state nodes=${nodes.size}"); return }
 
-            // Pause on authentication forms; credentials stay in Chrome.
-            val authenticationVisible = nodes.any { it.isVisibleToUser && it.isPassword } ||
-                nodes.any { it.isVisibleToUser && Regex("(?i)^(Sign in with Google|Continue with Google|Googleでログイン|メールアドレスでログイン)$").matches(label(it)) }
-            if (authenticationVisible) {
-                if (state != "awaiting_user_login") {
-                    settings.put("seaartResumeState", state)
-                    settings.put("seaartPendingState", "awaiting_user_login")
+            // Credentials stay in Chrome. The pure gate sees only visibility and known markers.
+            val decision = SeaArtAuthGate.evaluate(
+                state = state,
+                resumeState = settings.get("seaartResumeState"),
+                nodes = nodes.asSequence().filter { it.isVisibleToUser }.map {
+                    val password = it.isPassword
+                    SeaArtAuthGate.VisibleNode(if (password) "" else label(it), password)
+                }
+            )
+            when (decision) {
+                is SeaArtAuthGate.Decision.Pause -> {
+                    settings.put("seaartResumeState", decision.resumeState)
+                    settings.put("seaartPendingState", SeaArtAuthGate.WAITING_STATE)
                     settings.put("seaartLastError", "SeaArtに手動でログインしてください。認証後に自動再開します")
                     trace("authentication required; paused")
+                    return
                 }
-                return
-            }
-            if (state == "awaiting_user_login") {
-                val authenticated = nodes.any { it.isVisibleToUser &&
-                    Regex("(?i)^(マイページ|プロフィール|ログアウト|My profile|Log out|Sign out)$").matches(label(it)) }
-                if (!authenticated) return
-                state = settings.get("seaartResumeState").ifBlank { "awaiting_create" }
-                settings.put("seaartPendingState", state)
-                settings.put("seaartResumeState", "")
-                settings.put("seaartLastError", "")
-                trace("authenticated UI detected; resuming")
-                return
+                is SeaArtAuthGate.Decision.Resume -> {
+                    settings.put("seaartPendingState", decision.state)
+                    settings.put("seaartResumeState", "")
+                    settings.put("seaartLastError", "")
+                    trace("authenticated UI detected; resuming")
+                    return
+                }
+                SeaArtAuthGate.Decision.Wait -> return
+                SeaArtAuthGate.Decision.Continue -> Unit
             }
 
             fun find(pattern: String): AccessibilityNodeInfo? {
@@ -88,6 +96,17 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     if (parent == null) return false
                     if (parent!!.isClickable && parent!!.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
                     parent = parent!!.parent
+                }
+                return false
+            }
+            fun clickOnce(node: AccessibilityNodeInfo?): Boolean {
+                var target = node
+                repeat(5) {
+                    val current = target ?: return false
+                    if (current.isVisibleToUser && current.isClickable) {
+                        return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }
+                    target = current.parent
                 }
                 return false
             }
@@ -263,6 +282,49 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 state = "awaiting_model_menu"
                 settings.put("seaartPendingState", state)
             }
+            val generationBusy = nodes.any { it.isVisibleToUser &&
+                Regex("(?i)^(generating(?: image)?(?:\\.\\.\\.)?|画像を生成中|生成中|作成中)$").matches(label(it)) }
+            val generationFailed = nodes.any { it.isVisibleToUser &&
+                Regex("(?i)^(Generation failed|Image generation failed|画像生成に失敗しました|生成に失敗しました)$").matches(label(it)) }
+            fun resultAsset(node: AccessibilityNodeInfo): SeaArtGenerationEvidence.Asset? =
+                Regex("""https://[^\\s<>"']+""").findAll(label(node))
+                    .mapNotNull { SeaArtGenerationEvidence.asset(it.value) }.distinctBy { it.id }
+                    .toList().singleOrNull()
+            fun assetIds(key: String): Set<String> = settings.get(key).split(',').filter { it.isNotBlank() }.toSet()
+
+            // No geometry-based identity. One named collection and a complete reported
+            // grid are required; missing or virtualized rows do not qualify.
+            fun observedResultGrid(): Pair<SeaArtGenerationEvidence.Grid,
+                    List<Pair<AccessibilityNodeInfo, SeaArtGenerationEvidence.Asset?>>>? {
+                val container = nodes.filter { it.isVisibleToUser && it.collectionInfo != null &&
+                    Regex("(?i)^(Generation results|Generated images|生成結果|生成した画像)$").matches(label(it)) }
+                    .singleOrNull() ?: return null
+                val info = container.collectionInfo ?: return null
+                val rows = info.rowCount
+                val columns = info.columnCount
+                if (rows !in 0..40 || columns !in 0..10 || (rows > 0 && columns == 0)) return null
+                val expected = rows * columns
+                val images = mutableListOf<Pair<AccessibilityNodeInfo, SeaArtGenerationEvidence.Asset?>>()
+                var unknown = false
+                var visits = 0
+                fun collect(parent: AccessibilityNodeInfo, depth: Int) {
+                    if (++visits > 500 || depth > 18) { unknown = true; return }
+                    for (index in 0 until parent.childCount) {
+                        val child = parent.getChild(index)
+                        if (child == null) { unknown = true; continue }
+                        if (child.className?.toString()?.contains("Image", true) == true) {
+                            if (!child.isVisibleToUser) unknown = true
+                            else images.add(child to resultAsset(child))
+                        } else collect(child, depth + 1)
+                    }
+                }
+                collect(container, 0)
+                return SeaArtGenerationEvidence.Grid(
+                    label(container).lowercase(java.util.Locale.ROOT),
+                    !unknown && images.size == expected, images.map { it.second }
+                ) to images
+            }
+
             when (state) {
                 "awaiting_create" -> {
                     if (onCreatePage) {
@@ -626,105 +688,109 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         } else trace("generate not found: labeled=${labeled.size} fallback=${fallback.size} composer=${promptBar != null}")
                         return
                     }
-                    if (pairedBounds != null) {
-                        val x = pairedBounds.centerX().toFloat()
-                        val y = pairedBounds.centerY().toFloat()
-                        val path = Path().apply { moveTo(x, y) }
-                        val dispatched = service.dispatchGesture(
-                            GestureDescription.Builder()
-                                .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
-                                .build(), null, null)
-                        trace("generate paired-credit tap=$dispatched at=$x,$y bounds=${pairedBounds.flattenToString()}")
-                        if (dispatched) {
-                            settings.put("seaartPendingSince", System.currentTimeMillis().toString())
-                            next("awaiting_download")
-                        }
+                    if (!onCreatePage || generationBusy) return
+                    val observed = observedResultGrid()
+                    val baseline = SeaArtGenerationEvidence.baseline(observed?.first)
+                    if (observed == null || baseline == null) {
+                        settings.put("seaartLastError", "生成前の結果一覧を識別できません。誤保存防止のため自動生成を保留します")
                         return
                     }
-                    val selected = generate ?: return
-                    trace("generate match=" + (if (labeled.isNotEmpty()) "variable-credit-label" else "lower-right-control-fallback"))
-                    val rect = generateBounds(selected)
-                    trace("purple generate candidate label=${label(selected).take(90)} bounds=${rect.flattenToString()} clickable=${selected.isClickable}")
-                    val clicked = click(selected)
-                    if (clicked) {
-                        trace("purple generate ACTION_CLICK accepted; awaiting generation")
-                        settings.put("seaartPendingSince", System.currentTimeMillis().toString())
-                        next("awaiting_download")
-                    } else {
-                        // Chromium sometimes exposes a text-only child without
-                        // clickable ancestors. Tap the actual measured bounds,
-                        // never a hard-coded screen coordinate.
-                        val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
-                        val gesture = GestureDescription.Builder()
-                            .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
-                            .build()
-                        val dispatched = service.dispatchGesture(gesture, null, null)
-                        trace("purple generate gesture dispatched=$dispatched")
-                        if (dispatched) {
-                            settings.put("seaartPendingSince", System.currentTimeMillis().toString())
-                            next("awaiting_download")
-                        } else next("generation_click_failed")
-                    }
+                    val submitBounds = pairedBounds ?: generate?.let(::generateBounds) ?: return
+                    // Persist intent before dispatch: an interruption must not retry the submission.
+                    if (!settings.putAllDurably(
+                            "seaartGenerationBaseline" to baseline.joinToString(","),
+                            "seaartGenerationScope" to observed.first.scope,
+                            "seaartGenerationSawBusy" to "",
+                            "seaartRequestedAssetIds" to "",
+                            "seaartSelectedAssetId" to "",
+                            "seaartExpectedDownloadName" to "",
+                            "seaartImportReservation" to "",
+                            "seaartPendingSince" to System.currentTimeMillis().toString(),
+                            "seaartPendingState" to "generation_submission_unknown"
+                        )) return
+                    // Only one action per submit. No second gesture if the outcome is uncertain.
+                    val accepted = if (pairedBounds != null) {
+                        val path = Path().apply { moveTo(submitBounds.centerX().toFloat(), submitBounds.centerY().toFloat()) }
+                        service.dispatchGesture(GestureDescription.Builder()
+                            .addStroke(GestureDescription.StrokeDescription(path, 0, 120)).build(), null, null)
+                    } else clickOnce(generate)
+                    trace("generate action accepted=$accepted; not yet verified")
+                    if (accepted) settings.put("seaartPendingState", "awaiting_download")
+                    else settings.put("seaartLastError", "生成操作の結果が不明です。自動再送は行いません")
                 }
                 "awaiting_download" -> {
-                    if (nodes.any { Regex("(?i).*(generating|生成中|作成中|処理中).*").matches(label(it)) }) return
-                    // A generation produces a four-image result grid. Open a
-                    // result first; the browser's image context menu is only
-                    // available after the full-size image is displayed.
-                    val imageCandidates = nodes.filter { node ->
-                        val rect = Rect().also(node::getBoundsInScreen)
-                        node.isVisibleToUser && node.className?.toString()?.contains("Image", true) == true &&
-                            rect.width() in (screenHeight * 0.05f).toInt()..(service.resources.displayMetrics.widthPixels * 0.50f).toInt() &&
-                            rect.height() > 90 && rect.top > screenHeight * 0.12f &&
-                            rect.bottom < screenHeight * 0.80f
-                    }.sortedWith(compareBy({ node -> Rect().also(node::getBoundsInScreen).top },
-                        { node -> Rect().also(node::getBoundsInScreen).left }))
-                    trace("download grid image candidates=${imageCandidates.size}")
-                    val thumbnail = imageCandidates.firstOrNull()
-                    if (thumbnail != null && click(thumbnail)) {
-                        trace("opened first generated image; waiting for detail")
-                        next("awaiting_download_detail")
-                    } else trace("download detail not opened; waiting for visible image thumbnail")
-                }
-                "awaiting_download_detail" -> {
-                    val download = find("^(ダウンロード|画像をダウンロード|Download|Download image|Save image)$")
-                    if (download != null) {
-                        if (click(download)) {
-                            trace("detail download action clicked")
-                            next("download_requested")
-                        }
+                    val expectedScope = settings.get("seaartGenerationScope")
+                    if (expectedScope.isBlank()) {
+                        settings.put("seaartLastError", "生成前の記録がないため今回の画像を確認できません")
+                        next("generation_result_unknown")
                         return
                     }
-                    // Long press only a visible, large image, never an
-                    // arbitrary screen coordinate or an ad/result thumbnail.
-                    val image = nodes.filter { node ->
+                    if (!onCreatePage) return
+                    if (generationBusy) settings.put("seaartGenerationSawBusy", "yes")
+                    val observed = observedResultGrid()
+                    val result = SeaArtGenerationEvidence.evaluate(
+                        before = assetIds("seaartGenerationBaseline"), expectedScope = expectedScope,
+                        current = observed?.first, sawBusy = settings.get("seaartGenerationSawBusy") == "yes",
+                        busy = generationBusy, failed = generationFailed, expired = false,
+                        alreadyRequested = assetIds("seaartRequestedAssetIds")
+                    )
+                    if (result.status == SeaArtGenerationEvidence.Status.FAILED) {
+                        settings.put("seaartLastError", "画像生成の失敗表示を検出しました。自動再送は行いません")
+                        next("generation_failed")
+                        return
+                    }
+                    val asset = result.assets.firstOrNull { candidate ->
+                        observed?.first?.assets?.filterNotNull()?.filter { it.fileName == candidate.fileName }
+                            ?.map { it.id }?.distinct()?.size == 1
+                    } ?: return
+                    val thumbnail = observed?.second?.firstOrNull { it.second?.id == asset.id }?.first ?: return
+                    if (!settings.putAllDurably(
+                            "seaartSelectedAssetId" to asset.id,
+                            "seaartExpectedDownloadName" to asset.fileName,
+                            "seaartPendingState" to "awaiting_download_detail"
+                        )) return
+                    trace("observed fresh result identity after generation progress")
+                    if (!click(thumbnail)) {
+                        settings.put("seaartLastError", "確認済み画像の詳細を開けません。手動で確認してください")
+                        next("download_result_unknown")
+                    }
+                }
+                "awaiting_download_detail", "awaiting_image_download_menu" -> {
+                    val selectedId = settings.get("seaartSelectedAssetId")
+                    if (selectedId.isBlank() || selectedId in assetIds("seaartRequestedAssetIds")) return
+                    val verifiedImage = nodes.filter { node ->
                         val rect = Rect().also(node::getBoundsInScreen)
                         node.isVisibleToUser && node.className?.toString()?.contains("Image", true) == true &&
                             rect.width() > service.resources.displayMetrics.widthPixels * 0.60f &&
-                            rect.height() > screenHeight * 0.25f &&
-                            rect.centerY() > screenHeight * 0.20f
-                    }.maxByOrNull { node -> Rect().also(node::getBoundsInScreen).width() }
-                    if (image == null) {
-                        trace("download detail image not found; waiting for full-size image")
+                            rect.height() > screenHeight * 0.25f && resultAsset(node)?.id == selectedId
+                    }.singleOrNull() ?: return
+                    val downloadButtons = nodes.filter {
+                        it.isVisibleToUser && (it.isClickable || it.parent?.isClickable == true) &&
+                            Regex("(?i)^(ダウンロード|画像をダウンロード|Download|Download image|Save image)$").matches(label(it))
+                    }
+                    val download = downloadButtons.singleOrNull()
+                    if (download != null) {
+                        val requested = assetIds("seaartRequestedAssetIds") + selectedId
+                        if (!settings.putAllDurably(
+                                "seaartRequestedAssetIds" to requested.joinToString(","),
+                                "seaartDownloadIntentAt" to System.currentTimeMillis().toString(),
+                                "seaartImportReservation" to "",
+                                "seaartPendingState" to "download_intent_unknown"
+                            )) return
+                        if (clickOnce(download)) {
+                            trace("download action accepted; waiting for matching saved file")
+                            next("download_requested")
+                        } else settings.put("seaartLastError", "ダウンロード操作の結果が不明です。自動再試行は行いません")
                         return
                     }
-                    val rect = Rect().also(image::getBoundsInScreen)
+                    if (downloadButtons.isNotEmpty() || state != "awaiting_download_detail") return
+                    val rect = Rect().also(verifiedImage::getBoundsInScreen)
                     val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
                     val sent = service.dispatchGesture(
                         GestureDescription.Builder().addStroke(
                             GestureDescription.StrokeDescription(path, 0, 850)
                         ).build(), null, null)
-                    trace("detail image long-press dispatched=$sent bounds=${rect.flattenToString()}")
                     if (sent) next("awaiting_image_download_menu")
-                }
-                "awaiting_image_download_menu" -> {
-                    val download = find("^(画像をダウンロード|ダウンロード|Download image|Save image|Download)$")
-                    if (download != null) {
-                        if (click(download)) {
-                            trace("Chrome image download menu selected")
-                            next("download_requested")
-                        }
-                    } else trace("Chrome image download menu not visible; waiting")
                 }
             }
         } finally { root.recycle() }

@@ -803,7 +803,8 @@ class ChromeAssistService : AccessibilityService() {
             }
             if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu",
                     "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_lora_menu", "awaiting_lora_choice",
-                    "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate") && !seaartNavigationPolling) {
+                    "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate",
+                    "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartNavigationPolling) {
                 seaartNavigationPolling = true
                 scope.launch {
                     try {
@@ -817,12 +818,15 @@ class ChromeAssistService : AccessibilityService() {
                             if (current !in setOf("awaiting_create", "awaiting_create_navigation",
                                     "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu",
                                     "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
-                                    "awaiting_generate")) break
+                                    "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) break
                             val since = prefs.get("seaartPendingSince").toLongOrNull() ?: 0L
                             if (since <= 0L || System.currentTimeMillis() - since > 15 * 60_000L) {
                                 prefs.put("seaartActionLog", (prefs.get("seaartActionLog") +
                                     "SeaArt poll ended: run timeout at state=" + current + "\\n").takeLast(12000))
-                                prefs.put("seaartPendingState", "")
+                                if (current in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
+                                    prefs.put("seaartLastError", "結果または保存を確認できず時間切れです。自動再送は行いません")
+                                    prefs.put("seaartPendingState", "generation_result_unknown")
+                                } else prefs.put("seaartPendingState", "")
                                 break
                             }
                             val activeRoot = rootInActiveWindow
@@ -850,8 +854,13 @@ class ChromeAssistService : AccessibilityService() {
                         repeat(36) {
                             if (LocalSettings(this@ChromeAssistService).get("seaartPendingState") != "download_requested") return@launch
                             val result = SeaArtDownloadImporter.scan(this@ChromeAssistService)
-                            if (result.status in setOf("imported", "ambiguous", "already_imported", "permission_needed")) return@launch
+                            if (result.status in setOf("imported", "ambiguous", "copy_outcome_unknown", "permission_needed", "copy_failed")) return@launch
                             delay(5000)
+                        }
+                        val prefs = LocalSettings(this@ChromeAssistService)
+                        if (prefs.get("seaartPendingState") == "download_requested") {
+                            prefs.put("seaartLastError", "一致する保存済みファイルを確認できません。ダウンロードは自動でやり直しません")
+                            prefs.put("seaartPendingState", "download_result_unknown")
                         }
                     } finally { seaartImportPolling = false }
                 }

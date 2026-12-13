@@ -16,6 +16,13 @@ class LocalSettings(context: Context) {
 
     fun get(name: String, fallback: String = ""): String = prefs.getString(name, fallback) ?: fallback
 
+    /** Persist the guard before issuing a non-idempotent external UI action. */
+    fun putAllDurably(vararg values: Pair<String, String>): Boolean {
+        val edit = prefs.edit()
+        values.forEach { (name, value) -> edit.putString(name, value) }
+        return edit.commit()
+    }
+
     fun put(name: String, value: String) {
         prefs.edit().putString(name, value).apply()
     }
