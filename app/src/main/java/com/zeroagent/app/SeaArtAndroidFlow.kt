@@ -118,10 +118,10 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             }
             if (state == "awaiting_editor_return") {
                 if (onCreatePage) {
-                    trace("returned to editor; use existing model header, avoid model detail link")
-                    settings.put("seaartModelConfirmed", settings.get("seaartPendingSince"))
+                    trace("returned to editor; verify requested model before continuing")
+                    settings.put("seaartModelConfirmed", "")
                     settings.put("seaartLastError", "")
-                    settings.put("seaartPendingState", "awaiting_lora_menu")
+                    settings.put("seaartPendingState", "awaiting_model_verification")
                 } else trace("waiting for return to editor")
                 return
             }
