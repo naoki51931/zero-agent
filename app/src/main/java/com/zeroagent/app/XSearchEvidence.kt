@@ -43,10 +43,10 @@ internal object XSearchEvidence {
         })
     }
     private fun labels(node: Node): List<String> = listOf(node.text, node.description).filter { it.isNotBlank() }
-    private fun blocked(nodes: List<Node>): Boolean = nodes.any { it.visible && (it.password || id(it) in blockedIds) }
+    fun isBlocked(nodes: List<Node>): Boolean = nodes.any { it.visible && (it.password || id(it) in blockedIds) }
 
     fun searchField(nodes: List<Node>): Int? {
-        if (blocked(nodes)) return null
+        if (isBlocked(nodes)) return null
         return nodes.indices.singleOrNull { index ->
             val node = nodes[index]
             node.visible && node.editable && !node.password &&
@@ -55,7 +55,7 @@ internal object XSearchEvidence {
     }
 
     fun searchEntry(nodes: List<Node>): Int? {
-        if (blocked(nodes)) return null
+        if (isBlocked(nodes)) return null
         return nodes.indices.singleOrNull { index ->
             val node = nodes[index]
             node.visible && node.clickable && !node.editable && id(node) in entryIds &&
@@ -76,7 +76,7 @@ internal object XSearchEvidence {
     }
 
     fun destination(nodes: List<Node>, query: String): Destination {
-        if (query.isBlank() || blocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
+        if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
             return Destination.UNCONFIRMED
         val markers = nodes.filter { it.visible && !it.editable && id(it) in resultIds }.flatMap(::labels)
         val matches = markers.mapNotNull { label ->

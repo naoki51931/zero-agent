@@ -166,6 +166,20 @@ class ChromeAssistService : AccessibilityService() {
     private fun xResultDestination(query: String): XSearchEvidence.Destination =
         withXSearchNodes { _, nodes -> XSearchEvidence.destination(nodes, query) }
 
+    private fun xSearchObservation(query: String): XResultRecovery.Signal {
+        val window = rootInActiveWindow ?: return XResultRecovery.Signal.PENDING
+        val owned = try { window.packageName?.toString() == "com.twitter.android" } finally { window.recycle() }
+        if (!owned) return XResultRecovery.Signal.WRONG_WINDOW
+        return withXSearchNodes { _, nodes ->
+            if (XSearchEvidence.isBlocked(nodes)) XResultRecovery.Signal.BLOCKED
+            else when (XSearchEvidence.destination(nodes, query)) {
+                XSearchEvidence.Destination.RESULTS -> XResultRecovery.Signal.RESULTS
+                XSearchEvidence.Destination.EMPTY -> XResultRecovery.Signal.EMPTY
+                XSearchEvidence.Destination.UNCONFIRMED -> XResultRecovery.Signal.PENDING
+            }
+        }
+    }
+
     private fun xClickSearch(): Boolean = withXSearchNodes { items, nodes ->
         XSearchEvidence.searchEntry(nodes)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
     }
@@ -428,26 +442,33 @@ class ChromeAssistService : AccessibilityService() {
                         "検索欄の値または確定操作が未確認")
                     break
                 }
-                var destination = XSearchEvidence.Destination.UNCONFIRMED
-                for (observation in 1..8) {
-                    delay(750L)
-                    if (!xResearchActive || token != xResearchToken) break
-                    destination = xResultDestination(query)
-                    if (destination != XSearchEvidence.Destination.UNCONFIRMED) break
-                }
-                if (!xResearchActive || token != xResearchToken) break
-                if (destination == XSearchEvidence.Destination.UNCONFIRMED) {
-                    incomplete = true
-                    log.record("research_stopped", "requested_query_results_unconfirmed")
-                    message?.text = "指定した語の検索結果を確認できないため収集を停止しました"
-                    memory.record("x.com", query, "search-results", "", "", "unknown",
-                        "検索結果の見出しと指定語が一致しない、または見出しが取得できない")
-                    break
-                }
-                if (destination == XSearchEvidence.Destination.EMPTY) {
-                    log.record("search_empty_verified", "index=$queryIndex")
-                    message?.text = "指定した語の検索結果は0件でした"
-                    continue
+                val observed = XResultRecovery.observe(
+                    isActive = { xResearchActive && token == xResearchToken },
+                    pause = { delay(it) },
+                    signal = { xSearchObservation(query) }
+                )
+                when (observed) {
+                    XResultRecovery.Outcome.CANCELLED -> break
+                    XResultRecovery.Outcome.EMPTY -> {
+                        log.record("search_empty_verified", "index=$queryIndex")
+                        message?.text = "指定した語の検索結果は0件でした"
+                        continue
+                    }
+                    XResultRecovery.Outcome.BLOCKED,
+                    XResultRecovery.Outcome.WRONG_WINDOW,
+                    XResultRecovery.Outcome.TIMED_OUT -> {
+                        incomplete = true
+                        val reason = when (observed) {
+                            XResultRecovery.Outcome.BLOCKED -> "認証・入力画面を検出したため停止しました"
+                            XResultRecovery.Outcome.WRONG_WINDOW -> "X以外の画面に切り替わったため停止しました"
+                            else -> "指定した語の検索結果を確認できず時間切れになりました"
+                        }
+                        log.record("research_stopped", "results_observation=" + observed.name)
+                        message?.text = reason
+                        memory.record("x.com", query, "search-results", "", "", "unknown", reason)
+                        break
+                    }
+                    XResultRecovery.Outcome.RESULTS -> Unit
                 }
                 log.record("search_results_verified", "index=$queryIndex")
                 for (page in 1..5) {
@@ -551,6 +572,8 @@ class ChromeAssistService : AccessibilityService() {
                         "調査未完了: 証拠保存・関連性検証が不足しています。保存済み画面 $capturedScreens 件"
                     }
                 }
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 runCatching { log.record("research_stopped", "exception=" + e.javaClass.simpleName) }
                 message?.text = "X調査エラー: " + e.message.orEmpty().take(100)
