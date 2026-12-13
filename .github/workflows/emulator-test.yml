@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
     paths: ['app/**', 'scripts/emulator-smoke.sh', '*.gradle.kts', '.github/workflows/emulator-test.yml']
+  pull_request:
+    branches: [main]
+    paths: ['app/**', 'scripts/*smoke*.sh', '*.gradle.kts', '.github/workflows/emulator-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +25,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Check smoke script syntax
+        run: bash -n scripts/emulator-smoke.sh
       - run: gradle :app:assembleDebug
       - name: Enable KVM
         run: |

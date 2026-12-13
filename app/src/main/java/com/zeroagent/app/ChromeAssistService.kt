@@ -767,6 +767,10 @@ class ChromeAssistService : AccessibilityService() {
         setCompact(true)
         consent.visibility = android.view.View.GONE
         layout.visibility = android.view.View.GONE
+        // CI verifies a real connection, not just the emulator's enabled-service setting.
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            android.util.Log.i("ZeroAgentSmoke", "ChromeAssistService initialized")
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

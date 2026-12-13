@@ -18,7 +18,7 @@ Android上でXの調査とSeaArtの画像生成を支援するAI操作アプリ�
 | SeaArt認証 | 認証画面で待機、手動ログイン後に画面表示から再開 | 未検証 |
 | SeaArtモデル選択 | 詳細ページから戻った後に指定モデルを再確認 | 未検証 |
 | SeaArt生成・保存 | プロンプト確認、生成候補の絞り込み、画像詳細・ダウンロード処理 | 未検証 |
-| Android CI | APKビルドとエミュレーター起動確認のワークフローあり | 合格未確認 |
+| Android CI | APKビルドとエミュレーター起動確認のワークフローあり | 837a255 のAPKビルドは成功、従来のsmoke #7は起動後に失敗。改修後の判定はActionsで確認 |
 
 ## 利用方法
 1. [Releases](https://github.com/naoki51931/zero-agent/releases) からAPKを取得し、Androidにインストールする。最新版の公開成功はActionsで確認する。
@@ -36,7 +36,7 @@ Java 17、Gradle 8.9、Android SDK 35を使用する。
 gradle :app:assembleDebug
 ```
 - .github/workflows/android.yml: APKビルド、署名設定が揃った場合のリリース。
-- .github/workflows/emulator-test.yml: API 35エミュレーターで scripts/emulator-smoke.sh を実行。APK起動、AccessibilityService設定、UIダンプ、スクリーンショット、logcatを確認・保存する。新しいコミットを優先する。
+- .github/workflows/emulator-test.yml: API 35エミュレーターで scripts/emulator-smoke.sh を実行。APK起動、アプリ自身のUIダンプ、デバッグログによるAccessibilityServiceの実接続を検証する。失敗時もスクリーンショット・logcatを保存する。新しいコミットを優先する。
 - 現在のsmoke testはX・SeaArtのE2E試験ではない。
 
 ## 残作業（優先順）
