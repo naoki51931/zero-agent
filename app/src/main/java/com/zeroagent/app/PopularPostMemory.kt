@@ -33,6 +33,27 @@ class PopularPostMemory(context: Context) {
         return true
     }
 
+    data class VerifiedWrite(val added: Int = 0, val updated: Int = 0)
+
+    /** One bounded write keyed by canonical post ID. Exact duplicates do not refresh the cache. */
+    @Synchronized
+    internal fun saveVerified(records: List<XPostRecordEvidence.Record>): VerifiedWrite {
+        if (records.isEmpty()) return VerifiedWrite()
+        val existing = read().associateBy { it.id }.toMutableMap()
+        var added = 0
+        var updated = 0
+        val now = System.currentTimeMillis()
+        for (row in XPostRecordEvidence.deduplicate(records)) {
+            val old = existing[row.status.id]
+            if (old != null && old.url == row.status.url && old.text == row.content &&
+                old.author == row.status.author && old.likes == row.likes) continue
+            if (old == null) added++ else updated++
+            existing[row.status.id] = Post(row.status.id, row.status.url, row.status.author, row.content, row.likes, now)
+        }
+        if (added + updated > 0) persist(existing.values.sortedByDescending { it.collectedAt }.take(maxPosts))
+        return VerifiedWrite(added, updated)
+    }
+
     @Synchronized
     fun saveAll(posts: List<Post>): Int = posts.count { save(it) }
 
