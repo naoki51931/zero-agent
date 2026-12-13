@@ -25,6 +25,9 @@ internal object SeaArtGenerationEvidence {
         Asset(hash, name)
     }.getOrNull()
 
+    fun matchesDownload(expected: String, name: String, intendedAt: Long, modifiedAt: Long): Boolean =
+        expected.isNotBlank() && name == expected && intendedAt > 0L && modifiedAt > intendedAt
+
     fun baseline(grid: Grid?): Set<String>? {
         if (grid == null || !grid.complete || grid.scope.isBlank() || grid.assets.any { it == null }) return null
         return grid.assets.filterNotNull().map { it.id }.toSet()

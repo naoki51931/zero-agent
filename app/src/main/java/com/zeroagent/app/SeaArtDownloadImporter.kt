@@ -27,7 +27,7 @@ object SeaArtDownloadImporter {
         if (id.isBlank() || state != "download_requested" || since <= 0L || expectedName.isBlank() || assetId.isBlank() ||
             assetId !in settings.get("seaartRequestedAssetIds").split(','))
             return@withContext Result("not_pending")
-        if (settings.get("seaartImportReservation") == assetId) return@withContext Result("already_imported")
+        if (settings.get("seaartImportReservation") == assetId) return@withContext Result("copy_outcome_unknown")
         val rawTree = settings.get("seaartDownloadTree")
         if (rawTree.isBlank()) return@withContext Result("permission_needed")
         val tree = Uri.parse(rawTree)
@@ -56,12 +56,13 @@ object SeaArtDownloadImporter {
                     val modified = if (cursor.isNull(timeIndex)) 0L else cursor.getLong(timeIndex)
                     val size = if (cursor.isNull(sizeIndex)) 0L else cursor.getLong(sizeIndex)
                     val lower = name.lowercase(Locale.ROOT)
-                    val verifiedName = name == expectedName && !lower.startsWith("post_seaart_")
+                    val verifiedFile = !lower.startsWith("post_seaart_") &&
+                        SeaArtGenerationEvidence.matchesDownload(expectedName, name, since, modified)
                     val image = mime in setOf("image/png", "image/jpeg", "image/webp") &&
                         (lower.endsWith(".png") || lower.endsWith(".jpg") ||
                             lower.endsWith(".jpeg") || lower.endsWith(".webp"))
                     // Match the exact name from the verified result and a time after download intent.
-                    if (!verifiedName || !image || modified < since ||
+                    if (!verifiedFile || !image ||
                         modified > System.currentTimeMillis() + 60_000L || size !in 8L..20_000_000L) continue
                     val document = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(idIndex))
                     matches.add(document to name)

@@ -44,6 +44,12 @@ class SeaArtGenerationEvidenceTest {
         assertEquals(Status.UNKNOWN, outcome(expired = true).status)
         assertEquals(emptyList<Asset>(), outcome(expired = true).assets)
     }
+    @Test fun exactFileNameAndTimeAfterIntentAreBothRequired() {
+        assertEquals(true, SeaArtGenerationEvidence.matchesDownload("new-card.png", "new-card.png", 100, 101))
+        assertEquals(false, SeaArtGenerationEvidence.matchesDownload("new-card.png", "old-card.png", 100, 101))
+        assertEquals(false, SeaArtGenerationEvidence.matchesDownload("new-card.png", "new-card.png", 100, 99))
+        assertEquals(false, SeaArtGenerationEvidence.matchesDownload("new-card.png", "new-card.png", 100, 100))
+    }
     @Test fun stableAssetIgnoresTransientQueryAndRejectsUntrustedUrls() {
         val first = SeaArtGenerationEvidence.asset("https://img.seaart.ai/jobs/ab123456.png?signature=a")
         assertEquals("ab123456.png", first?.fileName)
