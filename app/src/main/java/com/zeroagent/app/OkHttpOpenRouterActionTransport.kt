@@ -1,7 +1,7 @@
 package com.zeroagent.app
 
 import java.io.IOException
-import java.net.InterruptedIOException
+import java.io.InterruptedIOException
 import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
