@@ -33,6 +33,40 @@ object XAccessibilityCollector {
         return XPostRecordEvidence.deduplicate(records)
     }
 
+    /** Observes media descendants of one identified card; no pixels or network are read. */
+    internal fun collectImageAnchors(root: AccessibilityNodeInfo): List<XImageAssociationGuard.Anchor>? {
+        if (root.packageName?.toString() != "com.twitter.android") return null
+        val output = mutableListOf<XImageAssociationGuard.Anchor>()
+        var seen = 0
+        var incomplete = false
+        fun box(node: AccessibilityNodeInfo): XImageAssociationGuard.Box {
+            val r = android.graphics.Rect().also(node::getBoundsInScreen)
+            return XImageAssociationGuard.Box(r.left, r.top, r.right, r.bottom)
+        }
+        fun walk(node: AccessibilityNodeInfo, depth: Int, post: String?, card: XImageAssociationGuard.Box?) {
+            if (!node.isVisibleToUser || node.isEditable || node.isPassword) return
+            if (++seen > 900 || depth > 24) { incomplete = true; return }
+            val description = node.contentDescription?.toString().orEmpty()
+            val rawText = node.text?.toString().orEmpty()
+            val resource = node.viewIdResourceName.orEmpty()
+            val record = XPostRecordEvidence.fromCard(resource, rawText, description)
+            val activePost = record?.status?.id ?: post
+            val activeCard = if (record == null) card else box(node)
+            if (activePost != null && activeCard != null && node.className?.toString()?.contains("Image", true) == true) {
+                val hashes = description.lineSequence()
+                    .mapNotNull(XImageAssociationGuard::mediaHash).distinct().toList()
+                if (hashes.size == 1) output.add(XImageAssociationGuard.Anchor(activePost, hashes.single(), activeCard, box(node)))
+            }
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index)
+                if (child == null) { incomplete = true; continue }
+                try { walk(child, depth + 1, activePost, activeCard) } finally { child.recycle() }
+            }
+        }
+        walk(root, 0, null, null)
+        return if (incomplete || output.size > 32) null else output
+    }
+
     fun collect(root: AccessibilityNodeInfo): List<PopularPostMemory.Post> {
         val output = linkedMapOf<String, PopularPostMemory.Post>()
         var examined = 0

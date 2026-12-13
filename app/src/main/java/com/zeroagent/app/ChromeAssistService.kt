@@ -272,9 +272,27 @@ class ChromeAssistService : AccessibilityService() {
         finally { items.forEach { it.recycle() } }
     }
 
+    private data class XCaptureEvidence(val uri: String, val imageAnchors: List<XImageAssociationGuard.Anchor>)
+
+    private fun xImageFrame(query: String): XImageAssociationGuard.Frame? {
+        if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
+        val root = rootInActiveWindow ?: return null
+        return try {
+            if (root.packageName?.toString() != "com.twitter.android") return null
+            val bounds = Rect().also(root::getBoundsInScreen)
+            val rotation = (getSystemService(WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: return null
+            val anchors = XAccessibilityCollector.collectImageAnchors(root) ?: return null
+            XImageAssociationGuard.Frame(
+                root.windowId, rotation,
+                XImageAssociationGuard.Box(bounds.left, bounds.top, bounds.right, bounds.bottom), anchors
+            )
+        } finally { root.recycle() }
+    }
+
     /** Screenshot evidence is a page capture, not proof of a particular post. */
-    private suspend fun captureResearchEvidence(query: String, token: Int): String? {
+    private suspend fun captureResearchEvidence(query: String, token: Int): XCaptureEvidence? {
         if (Build.VERSION.SDK_INT < 30) return null
+        val beforeFrame = xImageFrame(query)
         return suspendCancellableCoroutine { continuation ->
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
@@ -306,7 +324,12 @@ class ChromeAssistService : AccessibilityService() {
                                         contentResolver.update(uri, ContentValues().apply {
                                             put(MediaStore.Downloads.IS_PENDING, 0)
                                         }, null, null)
-                                        if (continuation.isActive) continuation.resume(uri.toString())
+                                        if (continuation.isActive) {
+                                            val anchors = XImageAssociationGuard.associate(
+                                                beforeFrame, xImageFrame(query), bitmap.width, bitmap.height
+                                            )
+                                            continuation.resume(XCaptureEvidence(uri.toString(), anchors))
+                                        }
                                     } catch (e: Exception) {
                                         contentResolver.delete(uri, null, null)
                                         throw e
@@ -481,7 +504,8 @@ class ChromeAssistService : AccessibilityService() {
                     val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
                     // A text-only gate misses image posts and cards with split accessibility labels.
-                    val screenshot = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
+                    val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
+                    val screenshot = capture?.uri
                     log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
                     if (screenshot != null) capturedScreens++
                     else {
@@ -498,6 +522,11 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     val saved = if (screenshot != null) xCollect(query) else 0
                     if (screenshot != null) {
+                        val linkedRegions = capture?.imageAnchors?.takeIf { it.isNotEmpty() }
+                            ?.let { anchors -> runCatching {
+                                XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
+                            }.getOrDefault(0) } ?: 0
+                        log.record("local_image_regions", "page=$page; linked=$linkedRegions")
                         val identified = xCollectVerified(query)
                         log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
                         val candidateLabels = xEvidenceLabels(query)
