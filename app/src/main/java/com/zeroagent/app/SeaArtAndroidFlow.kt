@@ -506,7 +506,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                                     (value.length >= prompt.length || value.endsWith("…")))
                         }
                     }
-                    if (verified) {
+                    if (verified && prompt.isNotBlank()) {
                         trace("prompt confirmed in composer")
                         next("awaiting_generate")
                     } else {
@@ -590,8 +590,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     } ?: labeled.minByOrNull { node ->
                         val rect = generateBounds(node)
                         rect.width() * rect.height()
-                    } ?: fallback.singleOrNull()
-                    val pairedBounds = if (generate == null) paired.minByOrNull { it.width() * it.height() } else null
+                    }
+                    val pairedBounds = if (generate == null && paired.distinctBy { it.flattenToString() }.size == 1) paired.first() else null
                     trace("generate scan labeled=${labeled.size} fallback=${fallback.size} paired=${paired.size} samples=" +
                         fragments.map(::label).filter { it.contains("⚡") || it.contains("32.") ||
                             it.contains("x1", true) || it.contains("x 1", true) }.distinct().take(6).joinToString(" | ").take(200))
