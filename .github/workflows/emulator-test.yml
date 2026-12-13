@@ -2,7 +2,7 @@ name: Android Emulator Smoke Test
 on:
   push:
     branches: [main]
-    paths: ['app/**', '*.gradle.kts', '.github/workflows/emulator-test.yml']
+    paths: ['app/**', 'scripts/emulator-smoke.sh', '*.gradle.kts', '.github/workflows/emulator-test.yml']
   workflow_dispatch:
 permissions:
   contents: read
