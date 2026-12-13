@@ -408,14 +408,28 @@ class ChromeAssistService : AccessibilityService() {
                 for ((queryIndex, query) in terms.withIndex()) {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
-                if (!xPrepareSearch(queryIndex, log)) {
+                var prepared = false
+                for (attempt in 1..3) {
+                    if (!xResearchActive || token != xResearchToken) break
+                    if (xPrepareSearch(queryIndex, log)) { prepared = true; break }
+                    log.record("search_navigation_retry", "attempt=$attempt")
+                    delay(1000L * attempt)
+                }
+                if (!prepared) {
                     log.record("research_stopped", "search_navigation_failed; index=" + queryIndex)
                     message?.text = "X検索欄を自動で開けず停止。ログ: " + log.location()
                     memory.record("x.com", query, "search-tab", "", "", "failed", "検索画面への復帰に失敗")
                     break
                 }
                 if (!xResearchActive || token != xResearchToken) break
-                if (!xFillSearch(query)) {
+                var filled = false
+                for (attempt in 1..3) {
+                    if (!xResearchActive || token != xResearchToken) break
+                    if (xFillSearch(query)) { filled = true; break }
+                    log.record("search_input_retry", "attempt=$attempt")
+                    delay(500L * attempt)
+                }
+                if (!filled) {
                     log.record("research_stopped", "search_input_missing")
                     message?.text = "検索欄を手動で開いてから再実行してください"
                     memory.record("x.com", query, "search-input", "", "", "failed", "検索欄が見つからない")
