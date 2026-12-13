@@ -242,6 +242,16 @@ class ChromeAssistService : AccessibilityService() {
         XSearchEvidence.submitButton(nodes, query)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
     }
 
+    private val xVerifiedMemory by lazy { PopularPostMemory(this) }
+
+    private fun xCollectVerified(query: String): PopularPostMemory.VerifiedWrite {
+        if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return PopularPostMemory.VerifiedWrite()
+        val root = rootInActiveWindow ?: return PopularPostMemory.VerifiedWrite()
+        val collected = try { XAccessibilityCollector.collectVerified(root) } finally { root.recycle() }
+        if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return PopularPostMemory.VerifiedWrite()
+        return xVerifiedMemory.saveVerified(collected)
+    }
+
     private fun xCollect(term: String): Int {
         val items = xNodes()
         return try { xResearchMemory.collect(term, items.map { xLabel(it) }.distinct()) }
@@ -467,6 +477,8 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     val saved = if (screenshot != null) xCollect(query) else 0
                     if (screenshot != null) {
+                        val identified = xCollectVerified(query)
+                        log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
                         val candidateLabels = xEvidenceLabels(query)
                         val recorded = researchEvidenceStore.saveCaptured(query, screenshot, candidateLabels)
                         log?.record("candidates", "page=" + page + "; count=" + recorded)

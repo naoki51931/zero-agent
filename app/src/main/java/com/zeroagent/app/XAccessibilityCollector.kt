@@ -12,6 +12,27 @@ object XAccessibilityCollector {
     private val likesPattern = Regex("(?:^|\\s)([\\d,.]+\\s*[KMB万億]?)\\s*(?:likes?|いいね)(?:\\s|$)", RegexOption.IGNORE_CASE)
     private val likesPrefix = Regex("(?:likes?|いいね)\\s*[:：]?\\s*([\\d,.]+\\s*[KMB万億]?)", RegexOption.IGNORE_CASE)
 
+    /** Structured records require a trusted visible card, not flattened neighboring labels. */
+    internal fun collectVerified(root: AccessibilityNodeInfo): List<XPostRecordEvidence.Record> {
+        if (root.packageName?.toString() != "com.twitter.android") return emptyList()
+        val records = mutableListOf<XPostRecordEvidence.Record>()
+        var examined = 0
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 24 || examined++ >= 900 || !node.isVisibleToUser || node.isPassword || node.isEditable) return
+            XPostRecordEvidence.fromCard(
+                node.viewIdResourceName.orEmpty(),
+                node.text?.toString().orEmpty(),
+                node.contentDescription?.toString().orEmpty()
+            )?.let(records::add)
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                try { walk(child, depth + 1) } finally { child.recycle() }
+            }
+        }
+        walk(root, 0)
+        return XPostRecordEvidence.deduplicate(records)
+    }
+
     fun collect(root: AccessibilityNodeInfo): List<PopularPostMemory.Post> {
         val output = linkedMapOf<String, PopularPostMemory.Post>()
         var examined = 0
