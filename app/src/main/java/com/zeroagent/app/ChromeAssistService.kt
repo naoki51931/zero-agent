@@ -64,7 +64,7 @@ class ChromeAssistService : AccessibilityService() {
     private var stepsRemaining = 0
     private val recentActions = mutableSetOf<String>()
     private var recoveryAttempts = 0
-    private val maxRecoveryAttempts = 1
+    private val maxRecoveryAttempts = 3
     private var runGoal = ""
     private var runKey = ""
     private var runModel = ""
@@ -607,7 +607,7 @@ class ChromeAssistService : AccessibilityService() {
         val suggest = Button(this).apply { text = "AIに操作を提案"; setOnClickListener { analyze() } }
         val accept = Button(this).apply { text = "提案を実行"; isEnabled = false; setOnClickListener { clickApproved() } }
         val auto = Button(this).apply {
-            text = "AIで連続操作（最大5回）"
+            text = "AIで連続操作（最大50回）"
             setOnClickListener {
                 if (autoRunning) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
@@ -616,7 +616,7 @@ class ChromeAssistService : AccessibilityService() {
                 runGoal = objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@setOnClickListener }
                 autoRunning = true
-                stepsRemaining = 5
+                stepsRemaining = 50
                 recentActions.clear()
                 recoveryAttempts = 0
                 runToken++
@@ -954,7 +954,7 @@ class ChromeAssistService : AccessibilityService() {
                     "候補一覧: " + inventory.toString() +
                     "\n過去の操作結果（正数は画面変化、負数は変化なし）: " + learnedHints(goal) +
                     "; お手本の操作順: " + demonstrationHints(goal) +
-                    "; 過去の実行経験（画面変化は目標達成を意味しない）: " + experienceHints(goal)
+                    "; 過去の実行経験（画面変化は目標達成を意味しない）: " + experienceHints(goal) + "\n直近の試行済み操作（同じ操作を避ける）: " + recentActions.toList().takeLast(8).joinToString("; ")
                 // Verify the goal against the freshly observed controls, not against
                 // whether a click succeeded or the screen fingerprint changed.
                 if (automatic && BrowserAgent.verifyGoal(runKey, runModel, goal,
@@ -998,7 +998,7 @@ class ChromeAssistService : AccessibilityService() {
                             if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                             rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
                             stepsRemaining--
-                            val canContinue = succeeded && stepsRemaining > 0 &&
+                            val canContinue = stepsRemaining > 0 &&
                                 autoRunning && token == runToken &&
                                 (changed || recoveryAttempts < maxRecoveryAttempts)
                             if (canContinue) {
@@ -1007,7 +1007,7 @@ class ChromeAssistService : AccessibilityService() {
                                     // visible action. The existing recentActions guard prevents
                                     // repeating the same URL/label/action/value combination.
                                     recoveryAttempts++
-                                    message?.text = "画面変化なし。操作候補を再確認します（復旧1回まで）"
+                                    message?.text = "操作結果を再確認します（復旧 $recoveryAttempts / $maxRecoveryAttempts）"
                                 } else {
                                     recoveryAttempts = 0
                                     message?.text = "画面の変化を確認。次の操作を解析します"
@@ -1019,7 +1019,7 @@ class ChromeAssistService : AccessibilityService() {
                                 message?.text = when {
                                     !succeeded -> "操作に失敗したため停止しました"
                                     !changed -> "画面変化なし。復旧回数の上限に達したため停止しました。目標達成は未確認です"
-                                    stepsRemaining <= 0 -> "最大5回の操作を終了しました。目標達成は未確認です"
+                                    stepsRemaining <= 0 -> "最大50回の操作を終了しました。目標達成は未確認です"
                                     else -> "連続操作を停止しました。目標達成は未確認です"
                                 }
                             }
