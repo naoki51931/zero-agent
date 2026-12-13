@@ -51,28 +51,32 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             walk(root, 0)
             if (nodes.none { label(it).contains("SeaArt", true) || label(it).contains("seaart.ai", true) }) { trace("SeaArt marker missing state=$state nodes=${nodes.size}"); return }
 
-            // Pause on authentication forms; credentials stay in Chrome.
-            val authenticationVisible = nodes.any { it.isVisibleToUser && it.isPassword } ||
-                nodes.any { it.isVisibleToUser && Regex("(?i)^(Sign in with Google|Continue with Google|Googleでログイン|メールアドレスでログイン)$").matches(label(it)) }
-            if (authenticationVisible) {
-                if (state != "awaiting_user_login") {
-                    settings.put("seaartResumeState", state)
-                    settings.put("seaartPendingState", "awaiting_user_login")
+            // Credentials stay in Chrome. The pure gate sees only visibility and known markers.
+            val decision = SeaArtAuthGate.evaluate(
+                state = state,
+                resumeState = settings.get("seaartResumeState"),
+                nodes = nodes.asSequence().filter { it.isVisibleToUser }.map {
+                    val password = it.isPassword
+                    SeaArtAuthGate.VisibleNode(if (password) "" else label(it), password)
+                }
+            )
+            when (decision) {
+                is SeaArtAuthGate.Decision.Pause -> {
+                    settings.put("seaartResumeState", decision.resumeState)
+                    settings.put("seaartPendingState", SeaArtAuthGate.WAITING_STATE)
                     settings.put("seaartLastError", "SeaArtに手動でログインしてください。認証後に自動再開します")
                     trace("authentication required; paused")
+                    return
                 }
-                return
-            }
-            if (state == "awaiting_user_login") {
-                val authenticated = nodes.any { it.isVisibleToUser &&
-                    Regex("(?i)^(マイページ|プロフィール|ログアウト|My profile|Log out|Sign out)$").matches(label(it)) }
-                if (!authenticated) return
-                state = settings.get("seaartResumeState").ifBlank { "awaiting_create" }
-                settings.put("seaartPendingState", state)
-                settings.put("seaartResumeState", "")
-                settings.put("seaartLastError", "")
-                trace("authenticated UI detected; resuming")
-                return
+                is SeaArtAuthGate.Decision.Resume -> {
+                    settings.put("seaartPendingState", decision.state)
+                    settings.put("seaartResumeState", "")
+                    settings.put("seaartLastError", "")
+                    trace("authenticated UI detected; resuming")
+                    return
+                }
+                SeaArtAuthGate.Decision.Wait -> return
+                SeaArtAuthGate.Decision.Continue -> Unit
             }
 
             fun find(pattern: String): AccessibilityNodeInfo? {

@@ -39,6 +39,7 @@ gradle :app:assembleDebug
 - .github/workflows/emulator-test.yml: API 35エミュレーターで scripts/emulator-smoke.sh を実行。APK起動、AccessibilityService設定、UIダンプ、スクリーンショット、logcatを確認・保存する。新しいコミットを優先する。
 - 現在のsmoke testはX・SeaArtのE2E試験ではない。
 
+- `gradle :app:testDebugUnitTest` は端末・外部サービス不要。SeaArtの認証待機と再開判定を模擬画面で検証する。実ログインや生成・保存は対象外。
 ## 残作業（優先順）
 1. 最新CIのビルド・エミュレーター成功確認とエラー修正。
 2. X検索・収集、SeaArt認証待機・再開、生成・保存の模擬E2E試験を追加。
