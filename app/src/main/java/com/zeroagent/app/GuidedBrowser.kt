@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -165,9 +166,16 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
             })()
         """.trimIndent()
     }
-    LaunchedEffect(autoRun, index) {
-        if (!autoRun) return@LaunchedEffect
-        val web = webView ?: run { autoRun = false; return@LaunchedEffect }
+    val request = remember { BrowserRequest() }
+    fun stopRequests() {
+        request.stop()
+        autoStarted = true
+        autoRun = false
+        busy = false
+        proposal = null
+    }
+
+    suspend fun investigate(web: WebView) {
         val visited = mutableSetOf<String>()
         var attempts = 0
         while (autoRun && attempts < 5) {
@@ -240,6 +248,8 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                 attempts++
                 autoLog = "自動調査 $attempts/5: " + Uri.parse(destination).host.orEmpty()
                 delay(1800)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 autoLog = "自動調査を停止: " + (e.message ?: "操作エラー")
                 break
@@ -248,9 +258,17 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
         autoRun = false
     }
 
-    fun moveToStep(stepIndex: Int) {
-        autoRun = false
+    fun startInvestigation() {
+        val web = webView ?: return
+        if (busy || autoRun) return
+        proposal = null
         autoStarted = true
+        autoRun = true
+        request.launch(scope) { investigate(web) }
+    }
+
+    fun moveToStep(stepIndex: Int) {
+        stopRequests()
         val destination = destinationForStep(steps.getOrElse(stepIndex) { "" }) ?: return
         val currentHost = Uri.parse(webView?.url ?: lastWebsiteUrl).host.orEmpty()
         val targetHost = Uri.parse(destination).host.orEmpty()
@@ -262,11 +280,12 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
         }
     }
 
-    DisposableEffect(Unit) { onDispose { webView?.destroy() } }
-    BackHandler { if (webView?.canGoBack() == true) webView?.goBack() else onClose() }
+    val startCurrentInvestigation by rememberUpdatedState { startInvestigation() }
+    DisposableEffect(Unit) { onDispose { request.stop(); webView?.destroy() } }
+    BackHandler { if (webView?.canGoBack() == true) webView?.goBack() else { stopRequests(); onClose() } }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("戻る") }
+            TextButton(onClick = { stopRequests(); onClose() }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("戻る") }
             OutlinedTextField(value = input, onValueChange = { input = it }, singleLine = true, modifier = Modifier.weight(1f), label = { Text("URL") })
             TextButton(onClick = {
                 val target = input.trim()
@@ -312,8 +331,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                                 input = pageUrl
                                 proposal = null
                                 if (!autoStarted && pageUrl.startsWith("https://") && apiKey.isNotBlank() && model.isNotBlank()) {
-                                    autoStarted = true
-                                    autoRun = true
+                                    startCurrentInvestigation()
                                 }
                                 if (Uri.parse(pageUrl).host != "accounts.google.com" && pageUrl.startsWith("https://")) lastWebsiteUrl = pageUrl
                                 if (autoCapture && pageUrl.startsWith("https://") && pageUrl != lastCapturedUrl) {
@@ -439,10 +457,19 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                 }
                 Text(steps.getOrElse(index) { "目標に必要な情報を調べる" })
                 Button(
-                    enabled = apiKey.isNotBlank() && model.isNotBlank(),
-                    onClick = { autoRun = !autoRun; if (autoRun) autoLog = "画面を観測して調査を開始します" },
+                    enabled = autoRun || busy || (apiKey.isNotBlank() && model.isNotBlank()),
+                    onClick = {
+                        if (autoRun || busy) {
+                            if (busy) message = "解析を停止しました"
+                            stopRequests()
+                            autoLog = "停止しました"
+                        } else {
+                            autoLog = "画面を観測して調査を開始します"
+                            startInvestigation()
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text(if (autoRun) "自動調査を停止" else "この工程を自動調査（最大5ページ）") }
+                ) { Text(if (busy) "解析を停止" else if (autoRun) "自動調査を停止" else "この工程を自動調査（最大5ページ）") }
                 if (autoLog.isNotBlank()) Text(autoLog, style = MaterialTheme.typography.bodySmall)
 
                 OutlinedButton(
@@ -475,23 +502,26 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("ポップアップの×を閉じる") }
 
-                Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
+                Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && !autoRun && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
                     val web = webView ?: return@Button
                     busy = true
                     proposal = null
                     message = "ページを解析中…"
-                    web.evaluateJavascript(inventoryScript) { encoded ->
+                    autoStarted = true
+                    request.launch(scope) {
                         try {
+                            val encoded = evaluate(web, inventoryScript)
                             val inventory = org.json.JSONTokener(encoded).nextValue() as String
-                            scope.launch {
-                                try {
-                                    val action = BrowserAgent.suggest(apiKey, model, "最終目標: $objective\\n現在の作業: ${steps.getOrElse(index) { "" }}。ポップアップが表示されている場合は閉じる候補を優先してください。", inventory)
-                                    proposal = if (action.type == "none") null else action
-                                    message = if (action.type == "none") "安全に自動操作できる対象が見つかりません" else "操作内容を確認して実行してください"
-                                } catch (e: Exception) { message = e.message ?: "解析エラー" }
-                                finally { busy = false }
-                            }
-                        } catch (e: Exception) { message = "ページを解析できません"; busy = false }
+                            val action = BrowserAgent.suggest(apiKey, model, "最終目標: $objective\\n現在の作業: ${steps.getOrElse(index) { "" }}。ポップアップが表示されている場合は閉じる候補を優先してください。", inventory)
+                            proposal = if (action.type == "none") null else action
+                            message = if (action.type == "none") "安全に自動操作できる対象が見つかりません" else "操作内容を確認して実行してください"
+                            busy = false
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            message = e.message ?: "解析エラー"
+                            busy = false
+                        }
                     }
                 }) { Text(if (busy) "AI解析中…" else "AIに次のクリック・入力を提案させる") }
                 proposal?.let { action ->
@@ -527,7 +557,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                 if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = index > 0, onClick = { index--; proposal = null; moveToStep(index) }) { Text("前へ") }
-                    Button(onClick = { if (index < steps.lastIndex) { index++; proposal = null; moveToStep(index) } else onClose() }) {
+                    Button(onClick = { if (index < steps.lastIndex) { index++; proposal = null; moveToStep(index) } else { stopRequests(); onClose() } }) {
                         Text(if (index < steps.lastIndex) "次へ" else "完了")
                     }
                 }
