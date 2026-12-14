@@ -126,6 +126,13 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
     var episodesOpen by remember { mutableStateOf(false) }
     var visionBusy by remember { mutableStateOf(false) }
     var captureStatus by remember { mutableStateOf("") }
+    fun cleanupCaptures() {
+        ScreenshotStore.expire(
+            { context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) },
+            System.currentTimeMillis()
+        )
+    }
+    LaunchedEffect(Unit) { cleanupCaptures() }
     var lastCapturedUrl by remember { mutableStateOf("") }
     var guideVisible by remember { mutableStateOf(true) }
     var autoRun by remember { mutableStateOf(false) }
@@ -323,6 +330,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                                                     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                                     try {
                                                         pageView.draw(Canvas(bitmap))
+                                                        cleanupCaptures()
                                                         val name = "page-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".png"
                                                         val bytes = ByteArrayOutputStream().use { stream ->
                                                             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
@@ -395,7 +403,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                 if (visionBusy) Text("画像認識中…", style = MaterialTheme.typography.bodySmall)
                 if (visionResult.isNotBlank()) Text(visionResult, style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("スクショは合計64 MiBまで。自動削除なし。", style = MaterialTheme.typography.bodySmall)
+                    Text("保存したスクショは24時間経過後、次回起動・ページ移動時に削除（合計64 MiBまで）", style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedButton(onClick = { memoryOpen = !memoryOpen; memoryNotes = visualMemory.list() }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (memoryOpen) "記憶を閉じる" else "短期・長期記憶を読み出す")
