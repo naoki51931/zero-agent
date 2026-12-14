@@ -64,14 +64,15 @@ internal object XSearchEvidence {
     }
 
     fun confirmedInput(nodes: List<Node>, query: String): Int? =
-        searchField(nodes)?.takeIf { query.isNotBlank() && normalized(nodes[it].text) == normalized(query) }
+        searchField(nodes)?.takeIf { query.isNotBlank() && nodes[it].text == query }
 
     fun submitButton(nodes: List<Node>, query: String): Int? {
         if (confirmedInput(nodes, query) == null) return null
-        return nodes.indices.singleOrNull { index ->
-            val node = nodes[index]
-            node.visible && node.clickable && !node.editable && id(node) in submitIds &&
-                labels(node).any { normalized(it) in submitLabels }
+        val index = nodes.indices.singleOrNull { nodes[it].visible && id(nodes[it]) in submitIds } ?: return null
+        val node = nodes[index]
+        val names = labels(node)
+        return index.takeIf {
+            node.clickable && !node.editable && names.isNotEmpty() && names.all { normalized(it) in submitLabels }
         }
     }
 
