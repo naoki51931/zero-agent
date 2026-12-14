@@ -29,6 +29,9 @@
 - [ ] X06：通信遅延（未調査）
 - [ ] X07：投稿URL（未調査）
 - [ ] X08：いいね表記（未調査）
+  - 実装済み・重要度高（誤集計）。[ドラフトPR #114](https://github.com/naoki51931/zero-agent/pull/114)。main 33a5be5 の人工JVM試験で XPostExtractor が「1,2K」を12000、「12,34」を1234に変換し、Long 上限超過を上限値に変換。XPostRecordEvidence は「1.2万件のいいね」を取得できなかった。
+  - XLikeCount で数値と日英ラベルを検査し、XAccessibilityCollector の投稿収集を同一カード経路に統一。PopularPostMemory は推定区分を保存。XLikeCountTest と XPostRecordEvidenceTest の計10件がローカルで合格。実機・実Xでの日英表示と読み取り範囲は確認待ち。
+  - 実装SHA 78963f437dc14264616144fbf3da79a27d9c76c5 の [Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49274115316) と [Android Emulator Smoke Test](https://github.com/naoki51931/zero-agent/actions/runs/49274115444) は成功。起動・計装試験で実Xの収集は検証していない。
 - [ ] X09：取りこぼし（未調査）
 - [ ] X10：画像と本文収集分離（未調査）
 - [ ] X11：画像関連付け（未調査）

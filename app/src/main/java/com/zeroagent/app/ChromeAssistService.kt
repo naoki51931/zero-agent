@@ -244,8 +244,10 @@ class ChromeAssistService : AccessibilityService() {
 
     private fun xCollect(term: String): Int {
         val items = xNodes()
-        return try { xResearchMemory.collect(term, items.map { xLabel(it) }.distinct()) }
-        finally { items.forEach { it.recycle() } }
+        return try {
+            val labels = items.map { listOfNotNull(it.text, it.contentDescription).joinToString("\n") }
+            xResearchMemory.collect(term, labels.distinct())
+        } finally { items.forEach { it.recycle() } }
     }
 
     private data class XCaptureEvidence(val uri: String, val imageAnchors: List<XImageAssociationGuard.Anchor>)
