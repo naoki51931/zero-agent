@@ -15,10 +15,21 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
     class Reply(val code: Int, val body: String = "", val oversized: Boolean = false)
     sealed interface Outcome {
         class Content(val value: String) : Outcome
-        data class Failed(val reason: Failure) : Outcome
+        data class Failed(val reason: Failure) : Outcome {
+            fun stop(): Nothing = error(when (reason) {
+                Failure.INSUFFICIENT_CREDITS ->
+                    "OpenRouterのクレジット不足（HTTP 402）で停止しました。アカウントの残高とAPIキーの利用上限を確認してください。"
+                Failure.AUTHORIZATION -> "OpenRouterの認証またはアクセス権限を確認してください。"
+                Failure.RATE_LIMITED -> "OpenRouterのリクエスト回数制限に達しました。"
+                Failure.TRANSPORT -> "OpenRouterとの通信に失敗しました。"
+                Failure.TIMEOUT -> "OpenRouterとの通信がタイムアウトしました。"
+                Failure.HTTP -> "OpenRouterでHTTPエラーが発生しました。"
+                else -> "OpenRouterの操作提案を中止しました（${reason.name}）。自動再試行は行いません"
+            })
+        }
     }
     enum class Failure {
-        CONFIGURATION, AUTHORIZATION, RATE_LIMITED, HTTP, TRANSPORT, TIMEOUT,
+        CONFIGURATION, AUTHORIZATION, INSUFFICIENT_CREDITS, RATE_LIMITED, HTTP, TRANSPORT, TIMEOUT,
         OVERSIZED, INVALID_RESPONSE, EMPTY_RESPONSE, TRUNCATED, UNSUPPORTED_FINISH
     }
     companion object {
@@ -49,6 +60,7 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
         }
         return when (reply.code) {
             401, 403 -> Outcome.Failed(Failure.AUTHORIZATION)
+            402 -> Outcome.Failed(Failure.INSUFFICIENT_CREDITS)
             429 -> Outcome.Failed(Failure.RATE_LIMITED)
             !in 200..299 -> Outcome.Failed(Failure.HTTP)
             else -> parse(reply)
