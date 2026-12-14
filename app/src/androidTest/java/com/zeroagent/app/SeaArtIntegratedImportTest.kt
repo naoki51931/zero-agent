@@ -44,6 +44,7 @@ class SeaArtIntegratedImportTest {
         val state get() = get("seaartPendingState")
         val proof get() = get("seaartCopyProof")
         var grant = FolderAccess.READY
+        var names = listOf<String>()
         var times = listOf<Long?>(201L)
         var failQuery = -1
         var queries = 0
@@ -66,7 +67,7 @@ class SeaArtIntegratedImportTest {
             if (++queries == failQuery) throw SecurityException()
             return MatrixCursor(columns).apply {
                 times.forEachIndexed { i, time ->
-                    addRow(arrayOf(if (i == 0) "source" else "duplicate", "image.png", "image/png", time, bytes.size))
+                    addRow(arrayOf(if (i == 0) "source" else "duplicate", names.getOrElse(i) { "image.png" }, "image/png", time, bytes.size))
                 }
                 if (existing) addRow(arrayOf("old", "post_seaart_${id}_1_200.png", "image/png", 202, 90))
                 if (name.isNotEmpty()) addRow(arrayOf("target", name, "image/png", 202, saved.size()))
@@ -151,6 +152,60 @@ class SeaArtIntegratedImportTest {
                 assertEquals(Policy.BLOCKED, state)
                 assertEquals(0, creates)
             }
+        }
+    }
+
+    @Test fun suspectedRenameBlocksEvenWhenTheExactNameLaterStandsAlone() {
+        val exact = "image.png"
+        val renamed = "image (1).png"
+        for (listing in listOf(listOf(renamed), listOf(exact, renamed), listOf(renamed, exact),
+                listOf(renamed, "image(2).png"), listOf("IMAGE.PNG"), listOf("image.jpg"))) {
+            with(Fixture()) {
+                names = listing
+                times = listing.map { 201L }
+                assertEquals("ambiguous", scan())
+                assertEquals(Policy.BLOCKED, state)
+                assertTrue(proof.isEmpty())
+                names = emptyList()
+                times = listOf(201L)
+                scan()
+                scan(manual = request)
+                assertEquals(Policy.BLOCKED, state)
+                assertEquals(0, creates)
+                assertEquals(0, writes)
+                assertEquals("0", get("seaartImagesInRound"))
+            }
+        }
+    }
+
+    @Test fun staleOriginalAndFreshSiblingStayUnwrittenAcrossStop() {
+        with(Fixture()) {
+            names = listOf("image.png", "image (1).png")
+            times = listOf(199L, 201L)
+            assertEquals("ambiguous", scan())
+            SeaArtDownloadImporter.stop(LocalSettings(context))
+            times = listOf(201L)
+            scan()
+            scan(manual = request)
+            assertEquals(0, creates)
+            assertEquals(0, writes)
+            assertEquals("0", get("seaartImagesInRound"))
+        }
+    }
+
+    @Test fun explicitRecoveryCannotOverrideEvenAnOldRenameCandidate() {
+        with(Fixture()) {
+            failQuery = 2
+            scan()
+            val original = proof
+            assertTrue(original.isNotEmpty())
+            assertTrue(pick(tree))
+            names = listOf("image.png", "image (1).png")
+            times = listOf(201L, 199L)
+            assertEquals("ambiguous", scan(original))
+            assertEquals(Policy.BLOCKED, state)
+            assertEquals(0, creates)
+            assertEquals(0, writes)
         }
     }
 

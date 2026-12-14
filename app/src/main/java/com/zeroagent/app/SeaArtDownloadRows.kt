@@ -14,6 +14,11 @@ internal object SeaArtDownloadRows {
             lower.substringAfterLast('.', "") !in setOf("png", "jpg", "jpeg", "webp"))
             return Match("not_found")
 
+        // A sibling can mean Chrome saved a different file under a new name.
+        // Use resemblance only to veto selection, never to choose a document.
+        val stem = Regex.escape(expected.substringBeforeLast('.'))
+        val sibling = Regex("""$stem(?:\s*\([0-9]+\))*(?:\..*)?""", RegexOption.IGNORE_CASE)
+
         val id = rows.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
         val name = rows.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
         val mime = rows.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
@@ -23,7 +28,10 @@ internal object SeaArtDownloadRows {
         var result = Match("not_found")
         while (rows.moveToNext()) {
             val actual = rows.getString(name) ?: continue
-            if (actual != expected) continue
+            if (actual != expected) {
+                if (sibling.matches(actual)) return Match("ambiguous")
+                continue
+            }
             // Count same-name rows before filtering stale or incomplete metadata.
             if (found) return Match("ambiguous")
             found = true
