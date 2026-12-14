@@ -832,14 +832,14 @@ class ChromeAssistService : AccessibilityService() {
                 }
             }
             if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return",
-                    "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
+                    "awaiting_lora_menu", "awaiting_lora_choice", SeaArtLora.VERIFY, "awaiting_editor", "awaiting_prompt_confirmation",
                     "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu", "download_requested")) {
                 minimizeForResearch?.invoke()
                 if (!floatingDismissed) panel?.visibility = android.view.View.VISIBLE
                 consentPanel?.visibility = android.view.View.GONE
             }
             if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu",
-                    "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_lora_menu", "awaiting_lora_choice",
+                    "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_lora_menu", "awaiting_lora_choice", SeaArtLora.VERIFY,
                     "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate",
                     "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartNavigationPolling) {
                 seaartNavigationPolling = true
@@ -854,7 +854,7 @@ class ChromeAssistService : AccessibilityService() {
                             val current = prefs.get("seaartPendingState")
                             if (current !in setOf("awaiting_create", "awaiting_create_navigation",
                                     "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu",
-                                    "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
+                                    "awaiting_lora_choice", SeaArtLora.VERIFY, "awaiting_editor", "awaiting_prompt_confirmation",
                                     "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) break
                             val since = prefs.get("seaartPendingSince").toLongOrNull() ?: 0L
                             if (since <= 0L || System.currentTimeMillis() - since > 15 * 60_000L) {
@@ -902,7 +902,7 @@ class ChromeAssistService : AccessibilityService() {
                     } finally { seaartImportPolling = false }
                 }
             }
-            if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartFlowBusy) {
+            if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu", "awaiting_lora_choice", SeaArtLora.VERIFY, "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartFlowBusy) {
                 seaartFlowBusy = true
                 scope.launch {
                     try {
@@ -919,7 +919,7 @@ class ChromeAssistService : AccessibilityService() {
             browserTransitionToken++
             val seaartActive = LocalSettings(this).get("seaartPendingState") in setOf(
                 "awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return",
-                "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
+                "awaiting_lora_menu", "awaiting_lora_choice", SeaArtLora.VERIFY, "awaiting_editor", "awaiting_prompt_confirmation",
                 "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu", "download_requested")
             if (seaartActive) minimizeForResearch?.invoke()
             panel?.visibility = android.view.View.VISIBLE
