@@ -39,9 +39,12 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/emulator-smoke.sh
+          script: bash scripts/emulator-smoke.sh && gradle :app:connectedDebugAndroidTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: emulator-evidence
-          path: emulator-evidence/
+          path: |
+            emulator-evidence/
+            app/build/outputs/androidTest-results/connected/
+            app/build/reports/androidTests/connected/
