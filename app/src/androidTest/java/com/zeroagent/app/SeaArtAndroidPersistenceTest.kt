@@ -36,9 +36,12 @@ class SeaArtAndroidPersistenceTest {
             val old = requireNotNull(evidence.assetFromLabel("Image https://seaart.ai/output/oldasset1.png"))
             val new = requireNotNull(evidence.assetFromLabel("Image https://seaart.ai/output/newasset2.png"))
             val before = requireNotNull(evidence.baseline(SeaArtGenerationEvidence.Grid("create", true, listOf(old))))
-            val results = SeaArtGenerationEvidence.Grid("create", true, listOf(old, new))
+            val receipt = SeaArtGenerationEvidence.Receipt("list", "job")
+            val batch = listOf(new) + (3..5).map { requireNotNull(evidence.asset("https://seaart.ai/output/newasset$it.png")) }
+            val results = SeaArtGenerationEvidence.Grid("create", true, listOf(old) + batch, receipt.listId,
+                SeaArtGenerationEvidence.JobResults(receipt, batch.map { it.id }.toSet()))
             fun candidate(sawBusy: Boolean) = evidence.uniqueDownloadCandidate(
-                evidence.evaluate(before, "create", results, sawBusy, false, false, false, emptySet()), results
+                evidence.evaluate(before, "create", results, sawBusy, false, false, false, emptySet(), receipt), results
             )
             assertNull(candidate(false))
             assertEquals(new, candidate(true))

@@ -7,7 +7,13 @@ import java.util.Locale
 /** No UI or network actions. A snapshot is usable only with complete, named result-grid evidence. */
 internal object SeaArtGenerationEvidence {
     data class Asset(val id: String, val fileName: String)
-    data class Grid(val scope: String, val complete: Boolean, val assets: List<Asset?>)
+    // Independent receipt and result metadata. Never derive these from labels or URL order.
+    data class Receipt(val listId: String, val jobId: String)
+    data class JobResults(val receipt: Receipt, val ids: Set<String>)
+    data class Grid(
+        val scope: String, val complete: Boolean, val assets: List<Asset?>,
+        val listId: String? = null, val results: JobResults? = null
+    )
     enum class Status { WAIT, UNKNOWN, FAILED, NEW_RESULTS }
     data class Outcome(val status: Status, val assets: List<Asset> = emptyList())
 
@@ -47,7 +53,7 @@ internal object SeaArtGenerationEvidence {
     fun evaluate(
         before: Set<String>, expectedScope: String, current: Grid?,
         sawBusy: Boolean, busy: Boolean, failed: Boolean, expired: Boolean,
-        alreadyRequested: Set<String>
+        alreadyRequested: Set<String>, accepted: Receipt? = null
     ): Outcome {
         if (failed) return Outcome(Status.FAILED)
         if (expired) return Outcome(Status.UNKNOWN)
@@ -57,8 +63,14 @@ internal object SeaArtGenerationEvidence {
         val present = current.assets.filterNotNull().distinctBy { it.id }
         // A different page/window of older results must not count as a new generation.
         if (!present.map { it.id }.toSet().containsAll(before)) return Outcome(Status.WAIT)
-        val fresh = present
-            .filter { it.id !in before && it.id !in alreadyRequested }
+        val job = current.results ?: return Outcome(Status.WAIT)
+        if (accepted == null || accepted.listId.isBlank() || accepted.jobId.isBlank() ||
+            current.listId != accepted.listId || job.receipt != accepted) return Outcome(Status.WAIT)
+        // Verify the whole set before excluding previously requested downloads.
+        val added = present.filter { it.id !in before }
+        if (added.size != 4 || added.map { it.id }.toSet() != job.ids ||
+            !job.ids.containsAll(alreadyRequested)) return Outcome(Status.WAIT)
+        val fresh = added.filter { it.id !in alreadyRequested }
         return if (fresh.isEmpty()) Outcome(Status.WAIT) else Outcome(Status.NEW_RESULTS, fresh)
     }
 }
