@@ -1020,6 +1020,7 @@ class ChromeAssistService : AccessibilityService() {
         message?.text = "AIが画面の文字と操作対象を解析しています…"
         pending = true
         scope.launch {
+            var analyzeNext = false
             try {
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
@@ -1086,8 +1087,7 @@ class ChromeAssistService : AccessibilityService() {
                                     recoveryAttempts = 0
                                     message?.text = "画面の変化を確認。次の操作を解析します"
                                 }
-                                pending = false
-                                analyze(true, token)
+                                analyzeNext = true
                             } else {
                                 autoRunning = false
                                 message?.text = when {
@@ -1102,6 +1102,8 @@ class ChromeAssistService : AccessibilityService() {
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
             } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
             finally { pending = false }
+            // Do not clear the next observation's pending flag in this run's finally.
+            if (analyzeNext && autoRunning && token == runToken) analyze(true, token)
         }
     }
 
@@ -1287,6 +1289,7 @@ class ChromeAssistService : AccessibilityService() {
         val pkg = root?.packageName?.toString() ?: return null
         if (!isSupportedScreen(pkg)) return null
         val page = screenFingerprint(root)
+        if (page == "url=unknown|") return null
         val window = root.window ?: return null
         return try {
             if (window.isActive && window.isFocused && window.id == root.windowId)
