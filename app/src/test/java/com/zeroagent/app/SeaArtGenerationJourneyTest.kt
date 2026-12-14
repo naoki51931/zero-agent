@@ -12,6 +12,13 @@ class SeaArtGenerationJourneyTest {
     private fun grid(vararg assets: SeaArtGenerationEvidence.Asset) =
         SeaArtGenerationEvidence.Grid("creation", true, assets.toList())
 
+    private val receipt = SeaArtGenerationEvidence.Receipt("list", "job")
+    private fun completed(first: SeaArtGenerationEvidence.Asset = fresh) : SeaArtGenerationEvidence.Grid {
+        val batch = listOf(first, asset("freshasset3"), asset("freshasset4"), asset("freshasset5"))
+        return grid(old, *batch.toTypedArray()).copy(listId = receipt.listId,
+            results = SeaArtGenerationEvidence.JobResults(receipt, batch.map { it.id }.toSet()))
+    }
+
     private class Driver {
         var state = "awaiting_generate"
         var commits = true
@@ -33,11 +40,11 @@ class SeaArtGenerationJourneyTest {
     @Test fun sharedFlowOnlySelectsFreshResultAndRequiresExactFileAfterDownloadIntent() {
         val driver = Driver()
         val before = requireNotNull(evidence.baseline(grid(old)))
-        val current = grid(old, fresh)
+        val current = completed()
         assertEquals(true, driver.submit(true))
         assertEquals("awaiting_download", driver.state)
         fun observed(sawBusy: Boolean, busy: Boolean) =
-            evidence.evaluate(before, "creation", current, sawBusy, busy, false, false, emptySet())
+            evidence.evaluate(before, "creation", current, sawBusy, busy, false, false, emptySet(), receipt)
         assertNull(evidence.uniqueDownloadCandidate(observed(false, false), current))
         assertNull(evidence.uniqueDownloadCandidate(observed(true, true), current))
         assertEquals(fresh, evidence.uniqueDownloadCandidate(observed(true, false), current))
@@ -48,7 +55,7 @@ class SeaArtGenerationJourneyTest {
         assertTrue(evidence.matchesDownload(fresh.fileName, fresh.fileName, 100L, 101L))
         assertNull(driver.download())
         assertEquals(2, driver.clicks)
-        val repeated = evidence.evaluate(before, "creation", current, true, false, false, false, setOf(fresh.id))
+        val repeated = evidence.evaluate(before, "creation", current, true, false, false, false, requireNotNull(current.results).ids, receipt)
         assertNull(evidence.uniqueDownloadCandidate(repeated, current))
     }
 
@@ -72,8 +79,9 @@ class SeaArtGenerationJourneyTest {
     @Test fun observationRejectsConflictingUrlsAndAmbiguousFilenames() {
         assertNull(evidence.assetFromLabel("https://seaart.ai/output/oldasset1.png https://seaart.ai/output/freshasset2.png"))
         val other = requireNotNull(evidence.assetFromLabel("https://seaart.ai/other/freshasset2.png"))
-        val current = grid(old, fresh, other)
-        val result = evidence.evaluate(setOf(old.id), "creation", current, true, false, false, false, emptySet())
+        val current = completed().let { it.copy(assets = it.assets + other) }
+        val result = evidence.evaluate(setOf(old.id, other.id), "creation", current, true, false, false, false, requireNotNull(current.results).ids - fresh.id, receipt)
+        assertEquals(listOf(fresh), result.assets)
         assertNull(evidence.uniqueDownloadCandidate(result, current))
     }
 }

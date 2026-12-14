@@ -693,7 +693,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     if (!onCreatePage || generationBusy) return
                     val observed = observedResultGrid()
                     val baseline = SeaArtGenerationEvidence.baseline(observed?.first)
-                    if (observed == null || baseline == null) {
+                    // Chrome exposes a generic heading, no stable list identity for a receipt.
+                    // Do not submit a paid job whose results cannot be attributed.
+                    if (observed == null || baseline == null || observed.first.listId.isNullOrBlank()) {
                         settings.put("seaartLastError", "生成前の結果一覧を識別できません。誤保存防止のため自動生成を保留します")
                         return
                     }
