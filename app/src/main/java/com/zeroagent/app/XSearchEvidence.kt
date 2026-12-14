@@ -8,7 +8,7 @@ internal object XSearchEvidence {
     data class Node(
         val resourceId: String = "", val hint: String = "", val text: String = "", val description: String = "",
         val visible: Boolean = true, val editable: Boolean = false, val focused: Boolean = false,
-        val clickable: Boolean = false, val password: Boolean = false
+        val clickable: Boolean = false, val password: Boolean = false, val enabled: Boolean = true
     )
 
     private const val prefix = "com.twitter.android:id/"
@@ -23,7 +23,7 @@ internal object XSearchEvidence {
         "login_password", "password", "login_button", "signup_button", "sign_in_button")
     private val found = listOf(
         Regex("^search results (?:for|matching) (.+)$", RegexOption.IGNORE_CASE),
-        Regex("^検索結果\\s*[:：]\\s*(.+)$"),
+        Regex("^検索結果\\s*[:：] ?(.+)$"),
         Regex("^「(.+)」の検索結果$")
     )
     private val empty = listOf(
@@ -34,25 +34,38 @@ internal object XSearchEvidence {
     private fun normalized(value: String): String = value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
     private fun id(node: Node): String = node.resourceId.takeIf { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
     private fun quotedQuery(value: String): String {
-        val s = value.trim()
-        return normalized(when {
+        val s = value
+        return when {
             s.length >= 2 && ((s.first() == '"' && s.last() == '"') ||
                 (s.first() == '“' && s.last() == '”') || (s.first() == '「' && s.last() == '」')) ->
                 s.substring(1, s.lastIndex)
             else -> s
-        })
+        }
     }
     private fun labels(node: Node): List<String> = listOf(node.text, node.description).filter { it.isNotBlank() }
     fun isBlocked(nodes: List<Node>): Boolean = nodes.any { it.visible && (it.password || id(it) in blockedIds) }
 
+    private fun isField(node: Node) = node.visible && node.editable && !node.password &&
+        (id(node) in fieldIds || (node.resourceId.isBlank() && normalized(node.hint) in searchHints))
+
     fun searchField(nodes: List<Node>): Int? {
         if (isBlocked(nodes)) return null
-        return nodes.indices.singleOrNull { index ->
-            val node = nodes[index]
-            node.visible && node.editable && !node.password &&
-                (id(node) in fieldIds || (node.resourceId.isBlank() && normalized(node.hint) in searchHints))
+        return nodes.indices.singleOrNull { isField(nodes[it]) }
+    }
+
+    fun inputScreen(nodes: List<Node>): XSearchNavigation.Screen {
+        if (nodes.isEmpty() || isBlocked(nodes)) return XSearchNavigation.Screen.STOP
+        if (nodes.none(::isField)) return XSearchNavigation.Screen.OTHER_X
+        val index = searchField(nodes) ?: return XSearchNavigation.Screen.STOP
+        return when {
+            !nodes[index].enabled -> XSearchNavigation.Screen.STOP
+            nodes[index].focused -> XSearchNavigation.Screen.EDITABLE
+            else -> XSearchNavigation.Screen.WAIT_FOCUS
         }
     }
+
+    fun focusedField(nodes: List<Node>): Int? =
+        searchField(nodes)?.takeIf { nodes[it].enabled && nodes[it].focused }
 
     fun searchEntry(nodes: List<Node>): Int? {
         if (isBlocked(nodes)) return null
@@ -64,28 +77,52 @@ internal object XSearchEvidence {
     }
 
     fun confirmedInput(nodes: List<Node>, query: String): Int? =
-        searchField(nodes)?.takeIf { query.isNotBlank() && normalized(nodes[it].text) == normalized(query) }
+        searchField(nodes)?.takeIf { query.isNotBlank() && nodes[it].text == query }
 
     fun submitButton(nodes: List<Node>, query: String): Int? {
         if (confirmedInput(nodes, query) == null) return null
-        return nodes.indices.singleOrNull { index ->
-            val node = nodes[index]
-            node.visible && node.clickable && !node.editable && id(node) in submitIds &&
-                labels(node).any { normalized(it) in submitLabels }
+        val index = nodes.indices.singleOrNull { nodes[it].visible && id(nodes[it]) in submitIds } ?: return null
+        val node = nodes[index]
+        val names = labels(node)
+        return index.takeIf {
+            node.clickable && !node.editable && names.isNotEmpty() && names.all { normalized(it) in submitLabels }
+        }
+    }
+
+    private val restrictions = setOf("captcha", "challenge", "access_denied", "rate_limit", "account_locked")
+    private val restrictionText = Regex(
+        "captcha|access denied|rate limit|verify your identity|sign in|log in|ログイン|認証|アクセス制限|利用制限|回数制限",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun blockedResult(nodes: List<Node>) = isBlocked(nodes) || nodes.any { node ->
+        node.visible && (id(node) in restrictions || labels(node).any(restrictionText::containsMatchIn))
+    }
+
+    fun hasMarker(nodes: List<Node>) = nodes.any { it.visible && id(it) in resultIds }
+
+    fun cleanInput(nodes: List<Node>, query: String): Int? {
+        if (blockedResult(nodes) || hasMarker(nodes)) return null
+        return confirmedInput(nodes, query)?.takeIf { index ->
+            focusedField(nodes) == index && nodes.count { it.visible && it.editable } == 1
         }
     }
 
     fun destination(nodes: List<Node>, query: String): Destination {
-        if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
+        if (query.isBlank() || blockedResult(nodes) ||
+            nodes.any { it.visible && (it.editable || id(it) in submitIds || id(it) in fieldIds) })
             return Destination.UNCONFIRMED
-        val markers = nodes.filter { it.visible && !it.editable && id(it) in resultIds }.flatMap(::labels)
-        val matches = markers.mapNotNull { label ->
-            found.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
-                ?.let { Destination.RESULTS to quotedQuery(it) }
-                ?: empty.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
-                    ?.let { Destination.EMPTY to quotedQuery(it) }
-        }.distinct()
-        if (matches.size != 1 || matches.single().second != normalized(query)) return Destination.UNCONFIRMED
-        return matches.single().first
+        // A raw query and a nearby list/title have no proven association with this submission.
+        val marker = nodes.singleOrNull { it.visible && id(it) in resultIds } ?: return Destination.UNCONFIRMED
+        val label = labels(marker).distinct().singleOrNull() ?: return Destination.UNCONFIRMED
+        fun matches(patterns: List<Regex>) = patterns.any { pattern ->
+            pattern.matchEntire(label)?.groupValues?.get(1)?.let { quotedQuery(it) == query } == true
+        }
+        return when {
+            matches(empty) -> Destination.EMPTY
+            id(marker) in setOf("search_results_empty", "search_empty_state") -> Destination.UNCONFIRMED
+            matches(found) -> Destination.RESULTS
+            else -> Destination.UNCONFIRMED
+        }
     }
 }

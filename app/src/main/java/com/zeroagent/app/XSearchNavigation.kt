@@ -2,7 +2,7 @@ package com.zeroagent.app
 
 /** Bounded pre-submit navigation. No port can submit a search. */
 internal object XSearchNavigation {
-    enum class Screen { STOP, EDITABLE, PREVIOUS_RESULTS, OTHER_X }
+    enum class Screen { STOP, WAIT_FOCUS, EDITABLE, PREVIOUS_RESULTS, OTHER_X }
     enum class Outcome { READY, CANCELLED, BLOCKED, EXHAUSTED }
 
     suspend fun prepare(
@@ -12,6 +12,7 @@ internal object XSearchNavigation {
         back: () -> Boolean,
         pause: suspend (Long) -> Unit
     ): Outcome {
+        var focusWaits = 0
         var clicks = 0
         var usedBack = false
         while (true) {
@@ -21,7 +22,13 @@ internal object XSearchNavigation {
             when (observed) {
                 Screen.STOP -> return Outcome.BLOCKED
                 Screen.EDITABLE -> return Outcome.READY
-                else -> Unit
+                Screen.WAIT_FOCUS -> {
+                    if (focusWaits >= 3) return Outcome.EXHAUSTED
+                    focusWaits++
+                    pause(300L)
+                    continue
+                }
+                else -> if (focusWaits > 0) return Outcome.BLOCKED
             }
             val waitMs = if (observed == Screen.PREVIOUS_RESULTS && clicks >= 2 && !usedBack) {
                 usedBack = true
