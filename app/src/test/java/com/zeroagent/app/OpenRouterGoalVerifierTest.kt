@@ -47,6 +47,22 @@ class OpenRouterGoalVerifierTest {
         assertEquals(5, calls)
     }
 
+    @Test fun rateLimitStopsBeforeProposal() = runBlocking {
+        var sends = 0
+        val gateway = OpenRouterActionGateway { _, _ ->
+            sends++
+            OpenRouterActionGateway.Reply(429, "private")
+        }
+        val failure = runCatching {
+            if (!OpenRouterGoalVerifier(gateway).verify("fake", "fake/model", "goal", "page")) {
+                gateway.complete("fake", "fake/model", JSONArray().put("page"))
+            }
+        }.exceptionOrNull()
+        assertEquals(1, sends)
+        assertTrue(failure is IllegalStateException)
+        assertTrue(failure?.message.orEmpty().contains("429"))
+    }
+
     @Test fun insufficientCreditsStopsBeforeAnotherRequest() {
         var calls = 0
         val failure = assertThrows(IllegalStateException::class.java) {
