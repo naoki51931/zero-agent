@@ -13,6 +13,11 @@ import android.view.accessibility.AccessibilityNodeInfo
  */
 class SeaArtAndroidFlow(private val service: AccessibilityService) {
     private val settings get() = LocalSettings(service)
+    private val irreversibleStep get() = SeaArtIrreversibleStep(
+        readState = { settings.get("seaartPendingState") },
+        persist = { writes -> settings.putAllDurably(*writes) },
+        accept = { settings.put("seaartPendingState", it) }
+    )
     private fun label(node: AccessibilityNodeInfo): String =
         listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).joinToString(" ").trim()
 
@@ -286,9 +291,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             val generationFailed = nodes.any { it.isVisibleToUser &&
                 Regex("(?i)^(Generation failed|Image generation failed|画像生成に失敗しました|生成に失敗しました)$").matches(label(it)) }
             fun resultAsset(node: AccessibilityNodeInfo): SeaArtGenerationEvidence.Asset? =
-                Regex("""https://[^\\s<>"']+""").findAll(label(node))
-                    .mapNotNull { SeaArtGenerationEvidence.asset(it.value) }.distinctBy { it.id }
-                    .toList().singleOrNull()
+                SeaArtGenerationEvidence.assetFromLabel(label(node))
             fun assetIds(key: String): Set<String> = settings.get(key).split(',').filter { it.isNotBlank() }.toSet()
 
             // No geometry-based identity. One named collection and a complete reported
@@ -696,7 +699,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     }
                     val submitBounds = pairedBounds ?: generate?.let(::generateBounds) ?: return
                     // Persist intent before dispatch: an interruption must not retry the submission.
-                    if (!settings.putAllDurably(
+                    val accepted = irreversibleStep.run(
+                            setOf("awaiting_generate"), "generation_submission_unknown",
+                            "awaiting_download",
                             "seaartGenerationBaseline" to baseline.joinToString(","),
                             "seaartGenerationScope" to observed.first.scope,
                             "seaartGenerationSawBusy" to "",
@@ -704,18 +709,15 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             "seaartSelectedAssetId" to "",
                             "seaartExpectedDownloadName" to "",
                             "seaartImportReservation" to "",
-                            "seaartPendingSince" to System.currentTimeMillis().toString(),
-                            "seaartPendingState" to "generation_submission_unknown"
-                        )) return
-                    // Only one action per submit. No second gesture if the outcome is uncertain.
-                    val accepted = if (pairedBounds != null) {
+                            "seaartPendingSince" to System.currentTimeMillis().toString()
+                    ) { if (pairedBounds != null) {
                         val path = Path().apply { moveTo(submitBounds.centerX().toFloat(), submitBounds.centerY().toFloat()) }
                         service.dispatchGesture(GestureDescription.Builder()
                             .addStroke(GestureDescription.StrokeDescription(path, 0, 120)).build(), null, null)
-                    } else clickOnce(generate)
+                    } else clickOnce(generate) }
+                    if (accepted == null) return
                     trace("generate action accepted=$accepted; not yet verified")
-                    if (accepted) settings.put("seaartPendingState", "awaiting_download")
-                    else settings.put("seaartLastError", "生成操作の結果が不明です。自動再送は行いません")
+                    if (!accepted) settings.put("seaartLastError", "生成操作の結果が不明です。自動再送は行いません")
                 }
                 "awaiting_download" -> {
                     val expectedScope = settings.get("seaartGenerationScope")
@@ -738,10 +740,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         next("generation_failed")
                         return
                     }
-                    val asset = result.assets.firstOrNull { candidate ->
-                        observed?.first?.assets?.filterNotNull()?.filter { it.fileName == candidate.fileName }
-                            ?.map { it.id }?.distinct()?.size == 1
-                    } ?: return
+                    val asset = SeaArtGenerationEvidence.uniqueDownloadCandidate(result, observed?.first) ?: return
                     val thumbnail = observed?.second?.firstOrNull { it.second?.id == asset.id }?.first ?: return
                     if (!settings.putAllDurably(
                             "seaartSelectedAssetId" to asset.id,
@@ -770,16 +769,15 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     val download = downloadButtons.singleOrNull()
                     if (download != null) {
                         val requested = assetIds("seaartRequestedAssetIds") + selectedId
-                        if (!settings.putAllDurably(
+                        val accepted = irreversibleStep.run(
+                                setOf("awaiting_download_detail", "awaiting_image_download_menu"),
+                                "download_intent_unknown", "download_requested",
                                 "seaartRequestedAssetIds" to requested.joinToString(","),
                                 "seaartDownloadIntentAt" to System.currentTimeMillis().toString(),
-                                "seaartImportReservation" to "",
-                                "seaartPendingState" to "download_intent_unknown"
-                            )) return
-                        if (clickOnce(download)) {
-                            trace("download action accepted; waiting for matching saved file")
-                            next("download_requested")
-                        } else settings.put("seaartLastError", "ダウンロード操作の結果が不明です。自動再試行は行いません")
+                                "seaartImportReservation" to ""
+                        ) { clickOnce(download) } ?: return
+                        if (accepted) trace("download action accepted; waiting for matching saved file")
+                        else settings.put("seaartLastError", "ダウンロード操作の結果が不明です。自動再試行は行いません")
                         return
                     }
                     if (downloadButtons.isNotEmpty() || state != "awaiting_download_detail") return
