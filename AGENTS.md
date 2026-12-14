@@ -58,3 +58,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 ### U07 の検証範囲（PR #136）
 CharacterDraftActivity の回数欄は RepeatDraftsTest で案の並び替え、新規案、無効値を検証。構成変更時の入力値と適用済みの seaartRepeatTotal を分離し、復元から設定書込や生成を呼ばない。既存のAPI 35起動試験はこの欄の回転試験を含まない。
+
+### U07 再描画の回帰試験（PR #136）
+RepeatInputRecreationTest は非公開のデバッグ用Activityを再生成し、初回復元と合成取込通知後の再描画を別々に検証する。初回のみ構成変更時の控えを使い、以後は欄を破棄する前の値を案IDで照合する。実画面の onResume、取込、生成開始は計装対象外。

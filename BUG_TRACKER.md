@@ -121,3 +121,8 @@
 - 生成案IDと既定値以外の有効な回数だけを構成変更時のメモリで引き継ぐ。確定処理は変更なし。
 - 基点 33a5be554fe5550067cf6104e6a4501e98116140 のAndroid Build 49262516799 成功。実装 f5cbaa484d9acdf08859705e6ccf837ca31d5052 はAndroid Build 49412638613、Android Emulator Smoke Test 49412638534 成功。基点との競合なし。文書追記後の判定はPR参照。
 - 実機・Android上の対象画面回転・外部サービス未検証。モデル・LoRA欄、MainActivity、GuidedBrowserなどは未対応。U07全体は継続調査。
+
+### U07 再描画追試（PR #136）
+- 旧head f4f82d3e1a5ddc1cc9c9b4c1f2c887a38e7a0d0f の合成JVMで復元直後7→imported後1を再現。再描画の既定引数が空のため。修正後は案IDと有効な回数だけをメモリで引き継ぐ。設定適用・開始条件・1セット4枚は変更なし。
+- 1ea912de4f8e22f83eaec70ffb72403e148f3512 の Android Build 49417987593、Android Emulator Smoke Test 49417987576 成功。ローカルJVM 2件合格。API 35の共有UI計装で再生成、合成通知、案の並び替え、再編集、無効値を確認。実画面全体・実機・外部サービス・他画面は未検証。文書追記後のhead CIはPR参照。
+- #135（287492b854c093ee5d2904cc656815f670cb59b4）と CharacterDraftActivity.kt が重複。git merge-tree では同ファイルは自動統合、README.md・AGENTS.md・BUG_TRACKER.md の末尾は競合。未統合。
