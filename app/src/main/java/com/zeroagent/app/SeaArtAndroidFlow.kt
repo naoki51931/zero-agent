@@ -32,6 +32,33 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         var state = settings.get("seaartPendingState")
         if (state.isBlank()) return
         val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
+        val observing = state == SeaArtObservation.STATE
+        if (state.endsWith("_unknown") || state == "generation_failed") return
+        fun endObservation(reason: String) {
+            if (!observing || settings.get("seaartPendingState") != SeaArtObservation.STATE) return
+            settings.putAllDurably("seaartPendingState" to "generation_result_unknown",
+                "seaartLastError" to "$reason。生成結果不明のため自動再送しません")
+            trace("generation observation ended: $reason")
+        }
+        val started = settings.get("seaartObservationStart").toLongOrNull() ?: -1L
+        val reads = settings.get("seaartObservationReads").toIntOrNull() ?: -1
+        fun canObserve(editor: Boolean = true, authentication: Boolean = false): Boolean {
+            if (!observing) return true
+            val reason = SeaArtObservation.endReason(
+                settings.get("seaartPendingState") == SeaArtObservation.STATE &&
+                    settings.get("seaartPendingSince") == since.toString(),
+                started, android.os.SystemClock.elapsedRealtime(), reads, editor, authentication)
+            if (reason == null) return true
+            if (settings.get("seaartPendingSince") == since.toString()) endObservation(reason)
+            return false
+        }
+        if (observing) {
+            if (!canObserve()) return
+            if (!settings.putAllDurably("seaartObservationReads" to (reads + 1).toString())) {
+                endObservation("観測回数を保存できません")
+                return
+            }
+        }
         if (since <= 0 || System.currentTimeMillis() - since > 15 * 60_000L) {
             if (state in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
                 settings.put("seaartLastError", "今回の画像または保存を確認できず時間切れです。自動再送は行いません")
@@ -48,9 +75,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             state = "awaiting_editor"
             // Continue in this pass if Chrome's editor is accessible.
         }
-        val root = service.rootInActiveWindow ?: run { trace("rootInActiveWindow=null state=$state"); return }
+        val root = service.rootInActiveWindow ?: run { endObservation("画面取得不能"); trace("rootInActiveWindow=null state=$state"); return }
         try {
-            if (root.packageName?.toString() != "com.android.chrome") return
+            if (root.packageName?.toString() != "com.android.chrome") { endObservation("Chromeから離脱"); return }
             val nodes = mutableListOf<AccessibilityNodeInfo>()
             fun walk(node: AccessibilityNodeInfo, depth: Int) {
                 if (depth > 40 || nodes.size >= 2500) return
@@ -58,6 +85,10 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
             }
             walk(root, 0)
+            if (observing && nodes.none { it.isVisibleToUser && label(it).contains("SeaArt", true) }) {
+                endObservation("SeaArt画面を確認できません")
+                return
+            }
             if (nodes.none { label(it).contains("SeaArt", true) || label(it).contains("seaart.ai", true) }) { trace("SeaArt marker missing state=$state nodes=${nodes.size}"); return }
 
             // Credentials stay in Chrome. The pure gate sees only visibility and known markers.
@@ -68,6 +99,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     SeaArtAuthGate.VisibleNode(label(it), it.isPassword)
                 }
             )
+            if (!canObserve(authentication = decision != SeaArtAuthGate.Decision.Continue)) return
             when (decision) {
                 is SeaArtAuthGate.Decision.Pause -> {
                     settings.put("seaartResumeState", decision.resumeState)
@@ -148,6 +180,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             val editorConfirmed = topModel && editorControls
             val onCreatePage = urlConfirmed || editorConfirmed
             val onModelDetailPage = nodes.any { label(it).contains("/models/detail/", true) }
+            if (observing && !canObserve(editor = !onModelDetailPage &&
+                    (editorConfirmed || nodes.any { it.isVisibleToUser && label(it).contains("/create/image", true) }))) return
             if (onModelDetailPage && state in setOf("awaiting_model_menu", "awaiting_model_choice",
                     "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor")) {
                 trace("model detail page detected; returning to creation editor without selecting model")
@@ -705,6 +739,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             "seaartGenerationBaseline" to baseline.joinToString(","),
                             "seaartGenerationScope" to observed.first.scope,
                             "seaartGenerationSawBusy" to "",
+                            "seaartObservationStart" to android.os.SystemClock.elapsedRealtime().toString(),
+                            "seaartObservationReads" to "0",
                             "seaartRequestedAssetIds" to "",
                             "seaartSelectedAssetId" to "",
                             "seaartExpectedDownloadName" to "",
@@ -729,6 +765,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     if (!onCreatePage) return
                     if (generationBusy) settings.put("seaartGenerationSawBusy", "yes")
                     val observed = observedResultGrid()
+                    if (!canObserve(editor = observed == null || observed.first.scope == expectedScope)) return
                     val result = SeaArtGenerationEvidence.evaluate(
                         before = assetIds("seaartGenerationBaseline"), expectedScope = expectedScope,
                         current = observed?.first, sawBusy = settings.get("seaartGenerationSawBusy") == "yes",
@@ -740,7 +777,12 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         next("generation_failed")
                         return
                     }
-                    val asset = SeaArtGenerationEvidence.uniqueDownloadCandidate(result, observed?.first) ?: return
+                    val asset = SeaArtGenerationEvidence.uniqueDownloadCandidate(result, observed?.first)
+                    if (asset == null) {
+                        if (reads + 1 >= SeaArtObservation.MAX_READS) endObservation("観測回数上限")
+                        return
+                    }
+                    if (!canObserve()) return
                     val thumbnail = observed?.second?.firstOrNull { it.second?.id == asset.id }?.first ?: return
                     if (!settings.putAllDurably(
                             "seaartSelectedAssetId" to asset.id,

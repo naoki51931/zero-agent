@@ -857,7 +857,7 @@ class ChromeAssistService : AccessibilityService() {
                                     "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
                                     "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) break
                             val since = prefs.get("seaartPendingSince").toLongOrNull() ?: 0L
-                            if (since <= 0L || System.currentTimeMillis() - since > 15 * 60_000L) {
+                            if (current != SeaArtObservation.STATE && (since <= 0L || System.currentTimeMillis() - since > 15 * 60_000L)) {
                                 prefs.put("seaartActionLog", (prefs.get("seaartActionLog") +
                                     "SeaArt poll ended: run timeout at state=" + current + "\\n").takeLast(12000))
                                 if (current in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
@@ -869,7 +869,7 @@ class ChromeAssistService : AccessibilityService() {
                             val activeRoot = rootInActiveWindow
                             val chromeForeground = activeRoot?.packageName?.toString() == "com.android.chrome"
                             // Do not recycle the service-owned active root before advance().
-                            if (chromeForeground && !seaartFlowBusy) {
+                            if ((chromeForeground || current == SeaArtObservation.STATE) && !seaartFlowBusy) {
                                 seaartFlowBusy = true
                                 try {
                                     SeaArtAndroidFlow(this@ChromeAssistService).advance()
