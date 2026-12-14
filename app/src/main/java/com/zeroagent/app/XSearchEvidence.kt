@@ -23,7 +23,7 @@ internal object XSearchEvidence {
         "login_password", "password", "login_button", "signup_button", "sign_in_button")
     private val found = listOf(
         Regex("^search results (?:for|matching) (.+)$", RegexOption.IGNORE_CASE),
-        Regex("^検索結果\\s*[:：]\\s*(.+)$"),
+        Regex("^検索結果\\s*[:：] ?(.+)$"),
         Regex("^「(.+)」の検索結果$")
     )
     private val empty = listOf(
@@ -34,13 +34,13 @@ internal object XSearchEvidence {
     private fun normalized(value: String): String = value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
     private fun id(node: Node): String = node.resourceId.takeIf { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
     private fun quotedQuery(value: String): String {
-        val s = value.trim()
-        return normalized(when {
+        val s = value
+        return when {
             s.length >= 2 && ((s.first() == '"' && s.last() == '"') ||
                 (s.first() == '“' && s.last() == '”') || (s.first() == '「' && s.last() == '」')) ->
                 s.substring(1, s.lastIndex)
             else -> s
-        })
+        }
     }
     private fun labels(node: Node): List<String> = listOf(node.text, node.description).filter { it.isNotBlank() }
     fun isBlocked(nodes: List<Node>): Boolean = nodes.any { it.visible && (it.password || id(it) in blockedIds) }
@@ -75,17 +75,38 @@ internal object XSearchEvidence {
         }
     }
 
+    private val restrictions = setOf("captcha", "challenge", "access_denied", "rate_limit", "account_locked")
+    private val restrictionText = Regex(
+        "captcha|access denied|rate limit|verify your identity|sign in|log in|ログイン|認証|アクセス制限|利用制限|回数制限",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun blockedResult(nodes: List<Node>) = isBlocked(nodes) || nodes.any { node ->
+        node.visible && (id(node) in restrictions || labels(node).any(restrictionText::containsMatchIn))
+    }
+
+    fun cleanInput(nodes: List<Node>, query: String): Int? {
+        if (blockedResult(nodes) || nodes.any { it.visible && id(it) in resultIds }) return null
+        return confirmedInput(nodes, query)?.takeIf { index ->
+            nodes[index].text == query && nodes[index].focused && nodes.count { it.visible && it.editable } == 1
+        }
+    }
+
     fun destination(nodes: List<Node>, query: String): Destination {
-        if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
+        if (query.isBlank() || blockedResult(nodes) ||
+            nodes.any { it.visible && (it.editable || id(it) in submitIds || id(it) in fieldIds) })
             return Destination.UNCONFIRMED
-        val markers = nodes.filter { it.visible && !it.editable && id(it) in resultIds }.flatMap(::labels)
-        val matches = markers.mapNotNull { label ->
-            found.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
-                ?.let { Destination.RESULTS to quotedQuery(it) }
-                ?: empty.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
-                    ?.let { Destination.EMPTY to quotedQuery(it) }
-        }.distinct()
-        if (matches.size != 1 || matches.single().second != normalized(query)) return Destination.UNCONFIRMED
-        return matches.single().first
+        // A raw query and a nearby list/title have no proven association with this submission.
+        val marker = nodes.singleOrNull { it.visible && id(it) in resultIds } ?: return Destination.UNCONFIRMED
+        val label = labels(marker).distinct().singleOrNull() ?: return Destination.UNCONFIRMED
+        fun matches(patterns: List<Regex>) = patterns.any { pattern ->
+            pattern.matchEntire(label)?.groupValues?.get(1)?.let { quotedQuery(it) == query } == true
+        }
+        return when {
+            matches(empty) -> Destination.EMPTY
+            id(marker) in setOf("search_results_empty", "search_empty_state") -> Destination.UNCONFIRMED
+            matches(found) -> Destination.RESULTS
+            else -> Destination.UNCONFIRMED
+        }
     }
 }
