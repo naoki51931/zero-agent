@@ -333,11 +333,11 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             }
 
             val lora = settings.get("seaartPendingLora")
-            fun currentRun() = settings.get("seaartPendingState") == state &&
+            fun currentRun() = SeaArtLora.active(since, System.currentTimeMillis(),
+                settings.get("seaartPendingState") == state &&
                 settings.get("seaartPendingSince") == since.toString() &&
                 settings.get("seaartPendingLora") == lora &&
-                System.currentTimeMillis() - since in 0..900_000L &&
-                service.rootInActiveWindow == root
+                service.rootInActiveWindow == root)
             if (state in SeaArtLora.guarded && lora.isNotBlank()) {
                 if (!currentRun()) return
                 val key = "$since/$state"
@@ -352,7 +352,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     val bounds = Rect()
                     n.getBoundsInScreen(bounds)
                     SeaArtLora.Node(
-                        parents[i], label(n),
+                        parents[i], if (n.isEditable && n.viewIdResourceName != "com.android.chrome:id/url_bar")
+                            n.contentDescription?.toString().orEmpty() else label(n),
                         usable = n.isVisibleToUser && n.isEnabled && !n.isPassword &&
                             n.windowId == root.windowId && !bounds.isEmpty &&
                             bounds.intersects(0, 0, service.resources.displayMetrics.widthPixels, screenHeight),

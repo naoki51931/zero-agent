@@ -61,6 +61,21 @@ class SeaArtLoraTest {
         }
     }
 
+    @Test fun unrelatedFocusCannotAuthenticateBackgroundEditor() {
+        val background = applied.map { it.copy(focused = false) }
+        val field = Node(2, "Comment", editable = true, focused = true)
+        assertEquals(Step.Stop, checkScreen(background + field))
+        assertEquals(Step.Verified, checkScreen(background + field.copy(label = "Prompt")))
+        assertEquals(Step.Stop, checkScreen(background + field.copy(label = "Prompt", parent = 3)))
+    }
+
+    @Test fun runDeadlineAndCancellation() {
+        assertEquals(true, SeaArtLora.active(100, 900100, true))
+        assertEquals(false, SeaArtLora.active(100, 900101, true))
+        assertEquals(false, SeaArtLora.active(100, 101, false))
+        assertEquals(false, SeaArtLora.active(100, 99, true))
+    }
+
     @Test fun blankAndInterrupted() {
         assertEquals(Step.Skip, checkScreen(emptyList(), SeaArtLora.MENU, name = "  "))
         assertEquals(Step.Stop, checkScreen(selector + option, SeaArtLora.CHOICE, current = false))

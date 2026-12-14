@@ -27,7 +27,10 @@ internal object SeaArtLora {
     private val editors = setOf("Image creation editor", "画像生成エディタ")
     private val selectors = setOf("Select LoRA", "LoRAを選択")
     private val applied = setOf("Selected LoRA", "選択済みLoRA")
-    private val overlay = Regex("(?i)検索|search|dialog|ダイアログ|詳細|detail|ログイン|sign in|log in")
+    private val overlay = Regex("(?i)検索|\\bsearch\\b|dialog|ダイアログ|詳細|\\bdetails?\\b|ログイン|sign in|log in")
+
+    fun active(since: Long, now: Long, sameRun: Boolean): Boolean =
+        sameRun && since > 0 && now - since in 0..900_000L
 
     fun decide(state: String, request: String, nodes: List<Node>, attempt: Int, current: Boolean): Step {
         if (!current || state !in guarded || attempt !in 1..LIMIT) return Step.Stop
@@ -47,6 +50,10 @@ internal object SeaArtLora {
         val focus = ids.singleOrNull { nodes[it].focused } ?: return missing
         if (!nodes[focus].usable || (focus != panel && nodes[focus].parent != panel)) return missing
         if (nodes.any { !it.address && overlay.containsMatchIn(it.label) }) return missing
+        if (focus != panel && state != CHOICE) {
+            val field = nodes[focus]
+            if (!field.editable || field.label !in setOf("Prompt", "プロンプト")) return missing
+        }
         if (state == CHOICE) {
             if (scope.label !in selectors) return missing
             // Count even disabled, untyped and differently cased collisions before checking the role.
@@ -57,6 +64,7 @@ internal object SeaArtLora {
             }
             if (matches.isEmpty()) return missing
             val id = matches.singleOrNull() ?: return Step.Stop
+            if (focus != panel && focus != id) return Step.Stop
             val option = nodes[id]
             return if (option.usable && option.button && !option.editable && !option.selected &&
                 children(id).isEmpty() && option.label in setOf("LoRA: $name", "LoRA：$name"))
