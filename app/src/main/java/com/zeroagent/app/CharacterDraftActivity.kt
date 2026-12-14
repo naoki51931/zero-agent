@@ -88,7 +88,7 @@ class CharacterDraftActivity : Activity() {
         val stage = handoff.get("seaartPendingState")
         val proof = handoff.get("seaartCopyProof")
         when {
-            stage == SeaArtCopyGuard.STARTED || stage == "copy_interrupted_unknown" || (stage == SeaArtCopyGuard.REQUEST &&
+            stage == SeaArtCopyGuard.STARTED || stage == SeaArtCopyGuard.INTERRUPTED || (stage == SeaArtCopyGuard.REQUEST &&
                 handoff.get("seaartImportReservation").isNotEmpty()) -> body.addView(label(SeaArtCopyGuard.UNKNOWN))
             stage == SeaArtCopyGuard.PREPARED && proof.isNotBlank() -> {
                 body.addView(label(SeaArtCopyGuard.BEFORE))
@@ -100,6 +100,7 @@ class CharacterDraftActivity : Activity() {
                     }
                 })
             }
+            stage == SeaArtCopyGuard.VERIFYING -> body.addView(label(SeaArtCopyGuard.INCOMPLETE))
             stage == "copy_stopped" -> body.addView(label("コピー開始前に中止しました"))
             stage == SeaArtCopyGuard.LOCAL -> body.addView(label("1枚を復旧しました。自動操作は停止中です"))
             stage == SeaArtCopyGuard.PREPARED -> body.addView(label(SeaArtCopyGuard.CONFLICT))
@@ -207,8 +208,8 @@ class CharacterDraftActivity : Activity() {
                 val count = repeatInput.text.toString().toIntOrNull()
                 if (count == null || count !in 1..20) { notify("1〜20回を指定してください"); return@button }
                 val settings = LocalSettings(this)
-                if (settings.get("seaartPendingState") in setOf(SeaArtCopyGuard.PREPARED, SeaArtCopyGuard.STARTED) ||
-                    settings.get("seaartPendingState") == "copy_interrupted_unknown") {
+                if (settings.get("seaartPendingState") in setOf(SeaArtCopyGuard.VERIFYING, SeaArtCopyGuard.PREPARED, SeaArtCopyGuard.STARTED) ||
+                    settings.get("seaartPendingState") == SeaArtCopyGuard.INTERRUPTED) {
                     notify("コピー保留中です。保存結果を確認してください")
                     return@button
                 }

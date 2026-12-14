@@ -2,6 +2,9 @@ package com.zeroagent.app
 
 /** PREPARED authorizes no writes. STARTED is durable before even asking SAF to create. */
 internal object SeaArtCopyGuard {
+    const val VERIFYING = "copy_verification_incomplete"
+    const val INTERRUPTED = "copy_interrupted_unknown"
+    const val INCOMPLETE = "コピー開始前に元画像の検証が中断しました。照合記録がないため復旧を保留します"
     const val PREPARED = "copy_prepared"
     const val STARTED = "copy_outcome_unknown"
     const val LOCAL = "copy_saved_local"

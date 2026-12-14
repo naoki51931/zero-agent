@@ -24,6 +24,9 @@ class SeaArtCopyGuardTest {
         assertEquals(1, creates)
         assertEquals(Guard.LOCAL, state)
         assertFalse(Guard.allowed(Guard.REQUEST, "legacy", "", null))
+        assertFalse(Guard.allowed(Guard.VERIFYING, "", "", null))
+        assertFalse(Guard.allowed(Guard.VERIFYING, "", proof, proof))
+        assertFalse(Guard.allowed(Guard.INTERRUPTED, "", proof, proof))
     }
 
     @Test fun changedEvidenceAndExistingFilesBlockCreation() {

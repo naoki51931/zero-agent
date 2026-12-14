@@ -21,8 +21,9 @@ object SeaArtDownloadImporter {
 
     @Synchronized fun stop(settings: LocalSettings) {
         val state = settings.get(STATE)
-        if (state == Guard.STARTED || state == Guard.PREPARED) {
-            if (state == Guard.STARTED) settings.putAllDurably(STATE to "copy_interrupted_unknown")
+        if (state == Guard.INTERRUPTED) return
+        if (state == Guard.STARTED || state == Guard.PREPARED || state == Guard.VERIFYING) {
+            if (state == Guard.STARTED) settings.putAllDurably(STATE to Guard.INTERRUPTED)
             else settings.putAllDurably(STATE to "copy_stopped")
         } else settings.put(STATE, "")
     }
@@ -42,7 +43,8 @@ object SeaArtDownloadImporter {
                 throw e
             } catch (_: Exception) {
                 when (settings.get(STATE)) {
-                    Guard.STARTED -> Result(Guard.STARTED, Guard.UNKNOWN)
+                    Guard.VERIFYING -> Result("copy_failed", Guard.INCOMPLETE)
+                    Guard.STARTED, Guard.INTERRUPTED -> Result(Guard.STARTED, Guard.UNKNOWN)
                     Guard.PREPARED -> Result("copy_failed", Guard.BEFORE)
                     else -> Result("error", Guard.CONFLICT)
                 }
@@ -58,7 +60,8 @@ object SeaArtDownloadImporter {
         val proof = settings.get(PROOF)
         val conflict = Result("copy_failed", Guard.CONFLICT)
         val unknown = Result(Guard.STARTED, Guard.UNKNOWN)
-        if (state == "copy_interrupted_unknown") return unknown
+        if (state == Guard.INTERRUPTED) return unknown
+        if (state == Guard.VERIFYING) return Result("copy_failed", Guard.INCOMPLETE)
         if (!Guard.allowed(state, settings.get(RESERVATION), proof, choice)) return when (state) {
             Guard.STARTED, Guard.REQUEST -> unknown
             Guard.PREPARED -> Result("copy_failed", Guard.BEFORE)
@@ -66,6 +69,8 @@ object SeaArtDownloadImporter {
         }
         fun snapshot() = keys.associateWith { settings.get("seaart$it") }
         val request = snapshot()
+        fun current(stage: String, reservation: String) = settings.get(STATE) == stage &&
+            settings.get(RESERVATION) == reservation && snapshot() == request
         fun field(key: String) = request.getValue(key)
         val id = field("PendingId")
         val asset = field("SelectedAssetId")
@@ -102,6 +107,7 @@ object SeaArtDownloadImporter {
         val outputName = "$prefix$since.$extension"
         val store = CharacterDraftStore(context)
         val slot = store.availableSlot(id) ?: return conflict
+        if (slot != count) return conflict
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE)
         fun listing(): Map<Uri, Row> {
@@ -141,6 +147,13 @@ object SeaArtDownloadImporter {
             Guard.collision(value.name, prefix, outputName, key.toString() in previous)
         }
         if (!clear(rows)) return conflict
+        // A partial first read cannot establish the identity of a future retry.
+        val checking = if (choice == null) Guard.VERIFYING else Guard.PREPARED
+        active()
+        synchronized(this) {
+            if (!current(state, "") || settings.get(PROOF) != proof) return conflict
+            if (choice == null && !settings.putAllDurably(STATE to checking)) return conflict
+        }
         val bytes = read(uri, row.size)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -149,7 +162,7 @@ object SeaArtDownloadImporter {
             outputName, slot.toString()), bytes)
         active()
         synchronized(this) {
-            if (!current(state, "") || settings.get(PROOF) != proof) return conflict
+            if (!current(checking, "") || settings.get(PROOF) != proof) return conflict
             if (choice == null) {
                 if (!settings.putAllDurably(STATE to Guard.PREPARED, PROOF to token)) return conflict
             } else if (proof != token) return conflict
