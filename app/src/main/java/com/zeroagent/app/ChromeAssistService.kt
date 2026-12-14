@@ -185,60 +185,35 @@ class ChromeAssistService : AccessibilityService() {
         XSearchEvidence.searchEntry(nodes)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
     }
 
-    /** From a scrolled results feed, first try the visible search control, then Android back. */
-    private suspend fun xPrepareSearch(queryIndex: Int, previousQuery: String?, log: XResearchLog): Boolean {
-        fun hasEditableSearch(): Boolean =
-            withXSearchNodes { _, nodes -> XSearchEvidence.searchField(nodes) != null }
+    private fun xIsForeground(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        return try { root.packageName?.toString() == "com.twitter.android" } finally { root.recycle() }
+    }
 
-        if (hasEditableSearch()) {
-            log.record("search_ready", "index=" + queryIndex + "; method=editable")
-            return true
-        }
-        // The initial launch may show X Home, Explore or a search landing page.
-        // Try the search entry repeatedly as X transitions between those screens.
-        repeat(if (queryIndex == 0) 3 else 2) { attempt ->
-            val clicked = xClickSearch()
-            log.record("search_entry_attempt", "index=" + queryIndex +
-                "; attempt=" + (attempt + 1) + "; clicked=" + clicked)
-            delay(850)
-            if (hasEditableSearch()) {
-                log.record("search_ready", "index=" + queryIndex + "; method=entry")
-                return true
-            }
-        }
-        // Search results may hide the search tab after scrolling. Back returns to the
-        // previous X search surface; never use this fallback for the initial query.
-        if (queryIndex > 0 && previousQuery != null &&
-            xResultDestination(previousQuery) == XSearchEvidence.Destination.RESULTS) {
-            repeat(2) { attempt ->
-                val root = rootInActiveWindow
-                val inX = root?.packageName?.toString() == "com.twitter.android"
-                root?.recycle()
-                if (!inX) {
-                    log.record("search_navigation_aborted", "X not foreground")
-                    return false
-                }
-                if (xResultDestination(previousQuery) != XSearchEvidence.Destination.RESULTS) return false
-                val back = performGlobalAction(GLOBAL_ACTION_BACK)
-                log.record("search_navigation_back", "attempt=" + (attempt + 1) + "; success=" + back)
-                if (!back) return false
-                delay(1000)
-                if (hasEditableSearch()) {
-                    log.record("search_ready", "index=" + queryIndex + "; method=back")
-                    return true
-                }
-                if (xClickSearch()) {
-                    delay(850)
-                    if (hasEditableSearch()) {
-                        log.record("search_ready", "index=" + queryIndex + "; method=back_tab")
-                        return true
+    private suspend fun xPrepareSearch(previousQuery: String?, isActive: () -> Boolean): XSearchNavigation.Outcome =
+        XSearchNavigation.prepare(
+            isActive = isActive,
+            screen = {
+                if (!xIsForeground()) XSearchNavigation.Screen.STOP
+                else withXSearchNodes { _, nodes ->
+                    when {
+                        XSearchEvidence.isBlocked(nodes) -> XSearchNavigation.Screen.STOP
+                        XSearchEvidence.searchField(nodes) != null -> XSearchNavigation.Screen.EDITABLE
+                        previousQuery != null &&
+                            XSearchEvidence.destination(nodes, previousQuery) == XSearchEvidence.Destination.RESULTS ->
+                            XSearchNavigation.Screen.PREVIOUS_RESULTS
+                        else -> XSearchNavigation.Screen.OTHER_X
                     }
                 }
-            }
-        }
-        log.record("search_navigation_failed", "index=" + queryIndex)
-        return false
-    }
+            },
+            click = { xClickSearch() },
+            back = {
+                isActive() && xIsForeground() &&
+                    previousQuery != null && xResultDestination(previousQuery) == XSearchEvidence.Destination.RESULTS &&
+                    isActive() && xIsForeground() && performGlobalAction(GLOBAL_ACTION_BACK)
+            },
+            pause = { delay(it) }
+        )
 
     private fun xFillSearch(term: String): Boolean = withXSearchNodes { items, nodes ->
         val index = XSearchEvidence.searchField(nodes) ?: return@withXSearchNodes false
@@ -426,14 +401,13 @@ class ChromeAssistService : AccessibilityService() {
                 for ((queryIndex, query) in terms.withIndex()) {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
-                var prepared = false
-                for (attempt in 1..3) {
-                    if (!xResearchActive || token != xResearchToken) break
-                    if (xPrepareSearch(queryIndex, terms.getOrNull(queryIndex - 1), log)) { prepared = true; break }
-                    log.record("search_navigation_retry", "attempt=$attempt")
-                    delay(1000L * attempt)
+                val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
+                    xResearchActive && token == xResearchToken
                 }
-                if (!prepared) {
+                if (prepared == XSearchNavigation.Outcome.CANCELLED) break
+                log.record("search_navigation", "index=$queryIndex; outcome=" + prepared.name)
+                if (prepared != XSearchNavigation.Outcome.READY) {
+                    incomplete = true
                     log.record("research_stopped", "search_navigation_failed; index=" + queryIndex)
                     message?.text = "X検索欄を自動で開けず停止。ログ: " + log.location()
                     memory.record("x.com", query, "search-tab", "", "", "failed", "検索画面への復帰に失敗")
@@ -447,6 +421,7 @@ class ChromeAssistService : AccessibilityService() {
                     log.record("search_input_retry", "attempt=$attempt")
                     delay(500L * attempt)
                 }
+                if (!xResearchActive || token != xResearchToken) break
                 if (!filled) {
                     log.record("research_stopped", "search_input_missing")
                     message?.text = "検索欄を手動で開いてから再実行してください"
@@ -606,12 +581,14 @@ class ChromeAssistService : AccessibilityService() {
                 throw e
             } catch (e: Exception) {
                 runCatching { log.record("research_stopped", "exception=" + e.javaClass.simpleName) }
-                message?.text = "X調査エラー: " + e.message.orEmpty().take(100)
+                if (token == xResearchToken) message?.text = "X調査エラー: " + e.message.orEmpty().take(100)
             } finally {
-                runCatching { log.record("research_finished", "active=" + xResearchActive) }
-                xResearchActive = false
-                message?.text = message?.text.toString().take(160) + "\n診断ログ: " + log.location()
-                showXResearchPanel?.invoke()
+                runCatching { log.record("research_finished", "current=" + (token == xResearchToken)) }
+                if (token == xResearchToken) {
+                    xResearchActive = false
+                    message?.text = message?.text.toString().take(160) + "\n診断ログ: " + log.location()
+                    showXResearchPanel?.invoke()
+                }
             }
         }
     }
