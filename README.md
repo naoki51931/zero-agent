@@ -1,6 +1,6 @@
 # Zero Agent 2.0
 
-Android上でXの調査とSeaArtの画像生成を支援するAI操作アプリ。通常利用にPCやADBの常時接続は不要。既存のAccessibilityServiceとOpenRouter連携を活用し、全面的な作り直しではなく実際の操作成功率を改善する。
+Android上でXの調査とSeaArtの画像生成を支援するAI操作アプリ。通常利用にPCやADBの常時接続は不要。既存のAccessibilityServiceとOpenRouter連携を活用し、短期は安定化、長期は全面再構築を進める。
 
 ## 現在の構成
 - Kotlin / Jetpack Compose、Android 8.0以上（minSdk 26）、compileSdk / targetSdk 35、Java 17。
@@ -73,6 +73,7 @@ gradle :app:assembleDebug
 | PolicyGate | 操作許可、承認、認証画面保護 |
 | ModelGateway | OpenRouter、モデル選択、構造化応答、予算 |
 | SkillEngine | X・SeaArtなどの専用操作と汎用操作の切替 |
+| ResultVerifier | 操作受付と成果の独立検証 |
 | RecoveryEngine | 失敗分類、再観測、再計画、重複防止 |
 | SkillStore / JobStore | 成功手順、実行状態、チェックポイント |
 | AuditLogger | 操作・判断・結果の追跡、秘密情報の除外 |
@@ -88,3 +89,12 @@ gradle :app:assembleDebug
 6. 回帰試験・実機試験・安全要件を満たした後、旧エンジンを廃止して新エンジンを標準化。
 
 長期構想は未実装。現行2.0の安定化と並行して設計・契約抽出を進めるが、全面切替は検証後とする。
+
+## 正式仕様・開発管理
+- SeaArtは1セット4枚固定。生成受付・新規画像・個別保存・4枚完了を区別する。S04は変更対象外。
+- Xはタップ後に再観測し、入力可能状態とフォーカス、入力語、検索結果を順に検証する。画像取得と本文収集の分離を改善する。
+- 正規CDN・URL欠落・旧画像の画面外移動・保存名や時刻の差には安全な代替証拠を設計する。
+- 全OpenRouter通信の統一、料金上限、ResultVerifier独立化を進める。
+- [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
+- PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
+- 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
