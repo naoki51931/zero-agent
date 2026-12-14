@@ -37,43 +37,19 @@ object SeaArtDownloadImporter {
         try {
             val rootId = DocumentsContract.getTreeDocumentId(tree)
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
-            val matches = mutableListOf<Pair<Uri, String>>()
-            resolver.query(children, arrayOf(
+            val used = settings.get("seaartImportedNames").split("\\n").filter { it.isNotBlank() }.toSet()
+            val match = resolver.query(children, arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED,
                 DocumentsContract.Document.COLUMN_SIZE
             ), null, null, null)?.use { cursor ->
-                val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val timeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                val sizeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
-                while (cursor.moveToNext()) {
-                    val name = cursor.getString(nameIndex) ?: continue
-                    val mime = cursor.getString(mimeIndex) ?: ""
-                    val modified = if (cursor.isNull(timeIndex)) 0L else cursor.getLong(timeIndex)
-                    val size = if (cursor.isNull(sizeIndex)) 0L else cursor.getLong(sizeIndex)
-                    val lower = name.lowercase(Locale.ROOT)
-                    val verifiedFile = !lower.startsWith("post_seaart_") &&
-                        SeaArtGenerationEvidence.matchesDownload(expectedName, name, since, modified)
-                    val image = mime in setOf("image/png", "image/jpeg", "image/webp") &&
-                        (lower.endsWith(".png") || lower.endsWith(".jpg") ||
-                            lower.endsWith(".jpeg") || lower.endsWith(".webp"))
-                    // Match the exact name from the verified result and a time after download intent.
-                    if (!verifiedFile || !image ||
-                        modified > System.currentTimeMillis() + 60_000L || size !in 8L..20_000_000L) continue
-                    val document = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(idIndex))
-                    matches.add(document to name)
-                }
+                SeaArtDownloadRows.select(cursor, expectedName, since, used, System.currentTimeMillis())
             } ?: return@withContext Result("unavailable")
-            if (matches.isEmpty()) return@withContext Result("not_found")
-            val used = settings.get("seaartImportedNames").split("\\n").filter { it.isNotBlank() }.toSet()
-            val fresh = matches.filter { it.second !in used }
-            if (fresh.isEmpty()) return@withContext Result("not_found")
-            if (fresh.size != 1) return@withContext Result("ambiguous", fresh.size.toString())
-            val (uri, name) = fresh.single()
+            val documentId = match.documentId ?: return@withContext Result(match.status)
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, documentId)
+            val name = expectedName
             // Keep the original download. Write a separately named post-ready
             // copy into the user-selected SAF folder (never overwrite files).
             val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
