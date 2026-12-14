@@ -387,6 +387,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                     Checkbox(checked = autoCapture, onCheckedChange = { autoCapture = it })
                     Text("ページ移動後に自動スクショ保存")
                 }
+                if (captureStatus.isNotBlank()) Text(captureStatus, style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = visionEnabled, onCheckedChange = { visionEnabled = it })
                     Text("スクショをAI画像認識に送信")
@@ -519,7 +520,6 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                         OutlinedButton(onClick = { proposal = null }) { Text("キャンセル") }
                     }
                 }
-                if (captureStatus.isNotBlank()) Text(captureStatus, style = MaterialTheme.typography.bodySmall)
                 if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = index > 0, onClick = { index--; proposal = null; moveToStep(index) }) { Text("前へ") }
