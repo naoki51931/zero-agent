@@ -15,6 +15,11 @@ internal class OpenRouterGoalVerifier(private val gateway: OpenRouterActionGatew
             .put(JSONObject().put("role", "user").put("content",
                 "Goal: " + goal.take(500) + "\nCurrent observed screen: " + screen.take(7000)))
         val result = gateway.complete(apiKey, model, messages)
+        // Returning false here would let the caller request another paid action proposal.
+        if (result is OpenRouterActionGateway.Outcome.Failed &&
+            result.reason == OpenRouterActionGateway.Failure.INSUFFICIENT_CREDITS) {
+            result.stop()
+        }
         return result is OpenRouterActionGateway.Outcome.Content && completed.matches(result.value)
     }
 }

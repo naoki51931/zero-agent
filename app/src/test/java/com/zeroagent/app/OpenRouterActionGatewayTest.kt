@@ -36,10 +36,17 @@ class OpenRouterActionGatewayTest {
 
     @Test fun statusesAreTypedWithoutEchoingBodyOrRetrying() = runBlocking {
         for ((code, failure) in listOf(401 to Failure.AUTHORIZATION, 403 to Failure.AUTHORIZATION,
-            429 to Failure.RATE_LIMITED, 302 to Failure.HTTP, 500 to Failure.HTTP)) {
+            402 to Failure.INSUFFICIENT_CREDITS, 429 to Failure.RATE_LIMITED, 302 to Failure.HTTP, 500 to Failure.HTTP)) {
             var attempts = 0
-            val gate = OpenRouterActionGateway { _, _ -> attempts++; Reply(code, key) }
-            assertEquals(Outcome.Failed(failure), gate.complete(key, model, messages))
+            val gate = OpenRouterActionGateway { _, _ ->
+                attempts++
+                Reply(code, "private-body 402 insufficient credits $key")
+            }
+            val result = gate.complete(key, model, messages) as Outcome.Failed
+            assertEquals(failure, result.reason)
+            val message = assertThrows(IllegalStateException::class.java) { result.stop() }.message.orEmpty()
+            assertEquals(code == 402, message.contains("クレジット不足"))
+            assertEquals(false, message.contains(key) || message.contains("private-body"))
             assertEquals(1, attempts)
         }
     }
