@@ -19,6 +19,7 @@ internal object XResultWindow {
                 nodes.add(XSearchEvidence.Node(
                     resourceId = node.viewIdResourceName.orEmpty(), hint = node.hintText?.toString().orEmpty(),
                     text = node.text?.toString().orEmpty(), description = node.contentDescription?.toString().orEmpty(),
+                    progressBar = node.className?.toString() == "android.widget.ProgressBar",
                     editable = node.isEditable, focused = node.isFocused, clickable = node.isClickable
                 ))
             }

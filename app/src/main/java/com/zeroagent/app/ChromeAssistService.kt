@@ -521,6 +521,7 @@ class ChromeAssistService : AccessibilityService() {
                     break
                 }
                 val observed = XResultRecovery.observe(
+                    nowMs = android.os.SystemClock::elapsedRealtime,
                     isActive = { xResearchActive && token == xResearchToken },
                     pause = { delay(it) },
                     signal = { xSearchObservation(query) }

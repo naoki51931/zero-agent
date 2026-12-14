@@ -24,6 +24,10 @@ internal class XResultSession(val query: String, val window: Window, private val
     fun observe(request: String, nodes: List<Node>?): Signal {
         stopped?.let { return it }
         if (!active() || request != query || nodes == null || XSearchEvidence.blockedResult(nodes)) return stop()
+        if (nodes.any { it.visible && it.progressBar }) {
+            if (candidate != null || XSearchEvidence.hasMarker(nodes)) return stop()
+            return Signal.LOADING
+        }
         val proof = XSearchEvidence.destination(nodes, query)
         if (proof == Destination.UNCONFIRMED) {
             if (candidate != null || XSearchEvidence.hasMarker(nodes)) return stop()

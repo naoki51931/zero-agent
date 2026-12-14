@@ -8,7 +8,8 @@ internal object XSearchEvidence {
     data class Node(
         val resourceId: String = "", val hint: String = "", val text: String = "", val description: String = "",
         val visible: Boolean = true, val editable: Boolean = false, val focused: Boolean = false,
-        val clickable: Boolean = false, val password: Boolean = false, val enabled: Boolean = true
+        val clickable: Boolean = false, val password: Boolean = false, val enabled: Boolean = true,
+        val progressBar: Boolean = false
     )
 
     private const val prefix = "com.twitter.android:id/"
