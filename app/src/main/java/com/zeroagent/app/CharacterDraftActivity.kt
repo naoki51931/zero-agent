@@ -134,6 +134,7 @@ class CharacterDraftActivity : Activity() {
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
                     "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
                     "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
+                    "missing_timestamp" -> "更新日時が不明で今回の画像と確認できません。再ダウンロードせず保存先を確認してください"
                     "not_found" -> "条件に合うSeaArt画像がまだありません"
                     else -> "照合結果: " + result.status
                 })
