@@ -10,7 +10,7 @@ internal class SeaArtIrreversibleStep(
         expected: Set<String>, pending: String, accepted: String,
         vararg evidence: Pair<String, String>, dispatch: () -> Boolean
     ): Boolean? {
-        if (readState() !in expected || !persist(evidence + ("seaartPendingState" to pending))) return null
+        if (readState() !in expected || !persist((evidence.asList() + ("seaartPendingState" to pending)).toTypedArray())) return null
         return dispatch().also { if (it) accept(accepted) }
     }
 }
