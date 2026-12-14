@@ -4,6 +4,13 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ProtocolException
 import java.net.SocketTimeoutException
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -56,8 +63,10 @@ internal class OkHttpOpenRouterActionTransport : OpenRouterActionGateway.Transpo
                         response.use {
                             if (!continuation.isActive) return
                             val body = it.body
-                            val reply = if (!it.isSuccessful || body == null) OpenRouterActionGateway.Reply(it.code)
-                            else {
+                            val reply = if (!it.isSuccessful || body == null) {
+                                OpenRouterActionGateway.Reply(it.code, retryAfterSeconds =
+                                    if (it.code == 429) retryDelay(it.headers.values("Retry-After")) else null)
+                            } else {
                                 val source = body.source()
                                 val oversized = body.contentLength() > OpenRouterActionGateway.MAX_RESPONSE_BYTES ||
                                     source.request(OpenRouterActionGateway.MAX_RESPONSE_BYTES + 1)
@@ -69,4 +78,22 @@ internal class OkHttpOpenRouterActionTransport : OpenRouterActionGateway.Transpo
                 }
             })
         }
+}
+
+private val httpDate = DateTimeFormatter.ofPattern("EEE, dd MMM uuuu HH:mm:ss 'GMT'", Locale.US)
+    .withResolverStyle(ResolverStyle.STRICT)
+
+/** Display only. Ignore ambiguous headers and estimates outside the next day. */
+internal fun retryDelay(values: List<String>, now: Instant = Instant.now()): Long? {
+    val value = values.singleOrNull() ?: return null
+    val seconds = when {
+        value.length in 1..5 && value.all { it in '0'..'9' } -> value.toLong()
+        value.length == 29 -> try {
+            LocalDateTime.parse(value, httpDate).toEpochSecond(ZoneOffset.UTC) - now.epochSecond
+        } catch (_: DateTimeParseException) {
+            return null
+        }
+        else -> return null
+    }
+    return seconds.takeIf { it in 1L..86_400L }
 }

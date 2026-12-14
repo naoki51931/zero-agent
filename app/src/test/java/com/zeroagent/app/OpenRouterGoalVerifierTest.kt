@@ -41,10 +41,41 @@ class OpenRouterGoalVerifierTest {
         var calls = 0
         assertFalse(verify { _, _ -> calls++; reply("""{"completed":true}""", "length") })
         assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(200, "{") })
-        assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(429) })
         assertFalse(verify { _, _ -> calls++; throw SocketTimeoutException() })
         assertFalse(verify { _, _ -> calls++; throw IOException() })
-        assertEquals(5, calls)
+        assertEquals(4, calls)
+    }
+
+    @Test fun rateLimitStopsBeforeProposal() = runBlocking {
+        var sends = 0
+        val gateway = OpenRouterActionGateway { _, _ ->
+            sends++
+            OpenRouterActionGateway.Reply(429, "private")
+        }
+        val failure = runCatching {
+            if (!OpenRouterGoalVerifier(gateway).verify("fake", "fake/model", "goal", "page")) {
+                gateway.complete("fake", "fake/model", JSONArray().put("page"))
+            }
+        }.exceptionOrNull()
+        assertEquals(1, sends)
+        assertTrue(failure is IllegalStateException)
+        assertTrue(failure?.message.orEmpty().contains("429"))
+    }
+
+    @Test fun insufficientCreditsStopsBeforeAnotherRequest() {
+        var calls = 0
+        val failure = assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                verify { _, _ ->
+                    calls++
+                    OpenRouterActionGateway.Reply(402, reply("""{"completed":true}""").body)
+                }
+            }
+        }
+        assertEquals(1, calls)
+        val message = failure.message.orEmpty()
+        assertTrue(message.contains("クレジット不足") && message.contains("残高"))
+        assertFalse(message.contains("mock-key") || message.contains("completed"))
     }
 
     @Test fun cancellationPropagatesWithoutRetry() = runBlocking {

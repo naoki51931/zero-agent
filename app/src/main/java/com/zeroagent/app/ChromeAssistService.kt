@@ -47,7 +47,7 @@ class ChromeAssistService : AccessibilityService() {
     private var panel: LinearLayout? = null
     private var message: TextView? = null
     private var approve: Button? = null
-    private var pending = false
+    private val analysis = BrowserRequest()
     private var chromeActive = false
     private var browserTransitionToken = 0
     private var seaartFlowBusy = false
@@ -660,7 +660,7 @@ class ChromeAssistService : AccessibilityService() {
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+                if (autoRunning || analysis.running) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
@@ -708,6 +708,7 @@ class ChromeAssistService : AccessibilityService() {
             }
         }
         val stop = Button(this).apply { text = "停止"; setOnClickListener {
+            analysis.stop()
             autoRunning = false; runToken++; stepsRemaining = 0; recentActions.clear()
             xResearchActive = false; xResearchToken++
             runCatching { activeXLog?.record("research_stopped", "stopped_by_user") }
@@ -950,12 +951,13 @@ class ChromeAssistService : AccessibilityService() {
                 approve?.isEnabled = false
                 autoRunning = false
                 runToken++
+                analysis.stop()
             }
         }
     }
 
     private fun analyze(automatic: Boolean = false, token: Int = runToken) {
-        if (pending) return
+        if (analysis.running && !automatic) return
         proposedAction = null
         proposedIndex = null
         approve?.isEnabled = false
@@ -1008,8 +1010,7 @@ class ChromeAssistService : AccessibilityService() {
         val model = settings.get("model")
         if (key.isBlank() || model.isBlank()) { message?.text = "アプリでAPIキーとモデルを設定してください"; if (automatic) autoRunning = false; return }
         message?.text = "AIが画面の文字と操作対象を解析しています…"
-        pending = true
-        scope.launch {
+        analysis.launch(scope) {
             try {
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
@@ -1029,11 +1030,11 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (token != runToken || (automatic && !autoRunning)) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (token != runToken || (automatic && !autoRunning)) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1076,7 +1077,6 @@ class ChromeAssistService : AccessibilityService() {
                                     recoveryAttempts = 0
                                     message?.text = "画面の変化を確認。次の操作を解析します"
                                 }
-                                pending = false
                                 analyze(true, token)
                             } else {
                                 autoRunning = false
@@ -1090,8 +1090,13 @@ class ChromeAssistService : AccessibilityService() {
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
-            } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
-            finally { pending = false }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (token != runToken) return@launch
+                message?.text = "解析エラー: ${e.message?.take(120)}"
+                if (automatic) autoRunning = false
+            }
         }
     }
 

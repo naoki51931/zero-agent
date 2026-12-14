@@ -55,8 +55,7 @@ No automatic submission or external side effects. User must approve each action.
                     "Task: ${instruction.take(1000)}\nPage inventory: ${page.take(11000)}"))
             val text = when (val result = actionGateway.complete(apiKey, model, messages)) {
                 is OpenRouterActionGateway.Outcome.Content -> result.value.trim()
-                is OpenRouterActionGateway.Outcome.Failed ->
-                    error("OpenRouterの操作提案を中止しました（" + result.reason.name + "）。自動再試行は行いません")
+                is OpenRouterActionGateway.Outcome.Failed -> result.stop()
             }
             val candidate = Regex("\\u0060\\u0060\\u0060(?:json)?\\\\s*([\\\\s\\\\S]*?)\\u0060\\u0060\\u0060", RegexOption.IGNORE_CASE)
                 .find(text)?.groupValues?.get(1)?.trim() ?: text
