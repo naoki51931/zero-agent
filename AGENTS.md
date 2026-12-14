@@ -3,6 +3,8 @@
 README.mdの現状と残作業を基準とする。既存Androidアプリを段階的に改善する。未検証の機能を成功済みと記載しない。
 
 ## 実装方針
+- [BUG_TRACKER.md](BUG_TRACKER.md) に管理ID、再現・調査、修正、検証の証跡を記録する。未検証は解決扱いにしない。
+- SeaArtの生成は1セット4枚固定（S04対象外）。生成操作受理・生成結果確認・ダウンロード確認・4枚保存完了を別の判定として扱う。
 - Kotlin / Compose、com.zeroagent.app、minSdk 26、SDK 35、Java 17を維持する。
 - ChromeAssistService、BrowserAgent、SeaArtAndroidFlow、LocalSettingsおよび既存ログ・記憶を優先して利用する。
 - Room移行、汎用スケジューラー、DNMS連携は短期の必須作業に含めない。インターフェース分割と全面再構築は長期開発規則に従って進める。
@@ -37,7 +39,7 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 大規模なインターフェース分割と操作エンジンの全面再構築は長期の正式な開発目標。短期の安定化を妨げないよう、既存コードをアダプターで包み、段階的に責務を移す。
 
-- AgentCore、ObservationProvider、ActionExecutor、PolicyGate、ModelGateway、SkillEngine、RecoveryEngine、SkillStore、JobStore、AuditLoggerの契約を分離する。
+- AgentCore、ObservationProvider、ActionExecutor、PolicyGate、ModelGateway、SkillEngine、ResultVerifier、RecoveryEngine、SkillStore、JobStore、AuditLoggerの契約を分離する。
 - ObservationにはID、時刻、対象パッケージ、画面範囲、UIノード、必要時の画像/OCRを含める。Actionには観測ID、操作種別、対象、期待条件、タイムアウト、リスクを含める。Resultには操作ID、状態、観測結果、エラー分類を含める。
 - 状態遷移は観測・計画・承認・実行・検証・復旧・停止を明示し、キャンセルを全処理へ伝播させる。操作は直列化し、古い観測や不明な操作を拒否する。
 - LLMの出力は構造化して検証する。直接実行しない。PolicyGateを通し、認証情報・外部送信・有料操作の境界を守る。
