@@ -17,7 +17,9 @@ internal object XResultRecovery {
             if (!isActive()) return Outcome.CANCELLED
             pause(INTERVAL_MS)
             if (!isActive()) return Outcome.CANCELLED
-            when (signal()) {
+            val observed = signal()
+            if (!isActive()) return Outcome.CANCELLED
+            when (observed) {
                 Signal.RESULTS -> return Outcome.RESULTS
                 Signal.EMPTY -> return Outcome.EMPTY
                 Signal.BLOCKED -> return Outcome.BLOCKED
