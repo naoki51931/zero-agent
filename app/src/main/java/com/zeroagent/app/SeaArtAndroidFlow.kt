@@ -31,9 +31,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
     suspend fun advance() {
         var state = settings.get("seaartPendingState")
         if (state.isBlank()) return
-        if (state.endsWith("_unknown") || state == "generation_failed") return
         val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
         val observing = state == SeaArtObservation.STATE
+        if (state.endsWith("_unknown") || state == "generation_failed") return
         fun endObservation(reason: String) {
             if (!observing || settings.get("seaartPendingState") != SeaArtObservation.STATE) return
             settings.putAllDurably("seaartPendingState" to "generation_result_unknown",
