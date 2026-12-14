@@ -115,3 +115,9 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### U07 部分実装・重要度中（ドラフトPR #136）
+- CharacterDraftActivity の生成回数に7を入力し、開始前に再生成。旧初期化行の合成JVMスタブで固定値1に戻ることを再現。修正後は同じ案で7、新規起動で1。RepeatDraftsTest 2件合格。
+- 生成案IDと既定値以外の有効な回数だけを構成変更時のメモリで引き継ぐ。確定処理は変更なし。
+- 基点 33a5be554fe5550067cf6104e6a4501e98116140 のAndroid Build 49262516799 成功。実装 f5cbaa484d9acdf08859705e6ccf837ca31d5052 はAndroid Build 49412638613、Android Emulator Smoke Test 49412638534 成功。基点との競合なし。文書追記後の判定はPR参照。
+- 実機・Android上の対象画面回転・外部サービス未検証。モデル・LoRA欄、MainActivity、GuidedBrowserなどは未対応。U07全体は継続調査。
