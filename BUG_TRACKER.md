@@ -115,3 +115,22 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+## 2026-12-14の調査・検証証跡
+
+ここに掲載したIDの最新状態は下の「現在の状態」欄を参照する。上のチェックリストは登録時の記録として原文のまま保持し、同じ管理IDは重複計上しない（対象96件）。
+
+- main: [5b422b6](https://github.com/naoki51931/zero-agent/commit/5b422b696f15a4d7f2ce9ad6c728507df0f29b74)。[Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49259746417) は成功。[API 35](https://github.com/naoki51931/zero-agent/actions/runs/49259746392) の初回はActivity起動後、サービス設定の値が `null` となり、その後 `adb: device offline` を記録。計装は未実行。根本原因は未確定。[同一SHAの再実行](https://github.com/naoki51931/zero-agent/actions/runs/49259746392/attempts/2) は起動・SeaArt模擬計装1件とも合格。ビルド成功を個別機能の完成としない。
+
+| 管理ID | 不具合内容 | 重要度 | 対象ソースコード | 再現条件 | 調査結果 | 修正内容 | 関連コミット | 関連PR | テスト結果 | 実機検証結果 | 現在の状態 | 残課題 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| S10 | プロンプトの部分一致による誤確認を防止する。 | 高 | SeaArtAndroidFlow.kt | 同じ冒頭60文字で後半が異なる | 5b422b6で冒頭一致・省略表示が通る分岐を確認 | 一意な作成欄の全文完全一致を要求 | e44d1f9 | [#109](https://github.com/naoki51931/zero-agent/pull/109) | JVM・APK合格 [49261360938](https://github.com/naoki51931/zero-agent/actions/runs/49261360938)、API 35起動・既存計装合格 [49261361108](https://github.com/naoki51931/zero-agent/actions/runs/49261361108) | 未検証 | CI合格 | 実Chromeで作成欄の識別可否を検証 |
+| X10 | スクリーンショット取得とテキスト投稿収集を分離する。 | 高 | ChromeAssistService.kt | 撮影不可（API 26–29）または撮影失敗 | 5b422b6のソースで、撮影成功に検証済み・候補テキストの収集が依存すると確認 | テキスト収集を撮影結果から分離 | 1cac02f | [#107](https://github.com/naoki51931/zero-agent/pull/107) | JVM・APK合格 [49261204110](https://github.com/naoki51931/zero-agent/actions/runs/49261204110)、API 35起動・既存計装合格 [49261204069](https://github.com/naoki51931/zero-agent/actions/runs/49261204069) | 未検証 | CI合格 | 実Xで検索と投稿収集のE2Eが必要 |
+| D03 | JSONファイル破損時のデータ消失を防止する。 | 高 | CharacterDraftStore.kt | 破損したJSONが存在する状態で更新 | 5b422b6で読み込み例外が空配列となり更新で上書きしうる | 読込異常時の書込拒否・アトミックな置換 | 5aa49f7 | [#110](https://github.com/naoki51931/zero-agent/pull/110) | [対象JVM・APK合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801647)、[API 35起動・既存計装合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801632) | 未検証 | CI合格 | 実機・強制終了時の検証 |
+| D04 | 同時書き込みによるデータ消失を防止する。 | 高 | CharacterDraftStore.kt | 同一保存先に複数インスタンスから書く | 5b422b6の排他制御はインスタンスごと | 同一プロセスに共有ロックを導入 | 5aa49f7 | [#110](https://github.com/naoki51931/zero-agent/pull/110) | [対象JVM・APK合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801647)、[API 35起動・既存計装合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801632) | 未検証 | CI合格 | 別プロセス間の調査は未完了 |
+| T02 | SeaArtの実ログイン試験。 | — | `.github/workflows/` | — | — | — | — | — | — | — | 確認待ち | 本人ログイン環境が必要 |
+| T03 | SeaArtの実画像生成・4枚保存試験。 | — | `.github/workflows/` | — | — | — | — | — | — | — | 確認待ち | 認証済み環境と生成利用許可が必要 |
+| T04 | OpenRouter・Opusの実通信試験。 | — | `.github/workflows/` | — | — | — | — | — | — | — | 確認待ち | 利用許可のあるAPI環境が必要 |
+| T10 | mainへのマージとAPK自動公開の管理改善。 | 高 | .github/workflows/android.yml | main更新時 | main pushで署名とローリングAPK自動更新。5b422b6で成功を確認 | — | 5b422b6 | — | 現状確認のみ [49259746417](https://github.com/naoki51931/zero-agent/actions/runs/49259746417) | 未検証 | 調査中 | 正式版公開とmain更新の独立管理を検討 |
+
+その他の行は未調査。調査時に上の証跡形式を追記し、各項目の状態を更新する。模擬JVM、Android計装、実機、実サービスの結果を区別する。
