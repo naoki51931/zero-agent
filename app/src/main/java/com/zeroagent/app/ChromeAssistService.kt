@@ -479,8 +479,19 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
-                    // A text-only gate misses image posts and cards with split accessibility labels.
-                    val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
+                    val evidence = XSearchPageEvidence.collect(
+                        isCurrent = { xResearchActive && token == xResearchToken &&
+                            xResultDestination(query) == XSearchEvidence.Destination.RESULTS },
+                        collectText = {
+                            val identified = xCollectVerified(query)
+                            log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
+                            if (xResearchActive && token == xResearchToken &&
+                                xResultDestination(query) == XSearchEvidence.Destination.RESULTS) xCollect(query) else 0
+                        },
+                        capture = { withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) } },
+                        onCaptureError = { log.record("capture_error", it.javaClass.simpleName) }
+                    ) ?: break
+                    val capture = evidence.image
                     val screenshot = capture?.uri
                     log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
                     if (screenshot != null) capturedScreens++
@@ -496,15 +507,13 @@ class ChromeAssistService : AccessibilityService() {
                         log.record("research_stopped", "result_surface_changed_after_capture; page=$page")
                         break
                     }
-                    val saved = if (screenshot != null) xCollect(query) else 0
+                    val saved = evidence.text
                     if (screenshot != null) {
                         val linkedRegions = capture?.imageAnchors?.takeIf { it.isNotEmpty() }
                             ?.let { anchors -> runCatching {
                                 XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
                             }.getOrDefault(0) } ?: 0
                         log.record("local_image_regions", "page=$page; linked=$linkedRegions")
-                        val identified = xCollectVerified(query)
-                        log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
                         val candidateLabels = xEvidenceLabels(query)
                         val recorded = researchEvidenceStore.saveCaptured(query, screenshot, candidateLabels)
                         log?.record("candidates", "page=" + page + "; count=" + recorded)
