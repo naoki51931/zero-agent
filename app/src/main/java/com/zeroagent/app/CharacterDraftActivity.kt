@@ -47,8 +47,8 @@ class CharacterDraftActivity : Activity() {
         super.onResume()
         scope.launch {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
-            if (result.status == "imported") {
-                notify("SeaArt画像を投稿待ちへ自動登録: " + result.detail)
+            if (result.status in setOf("imported", "image_saved", "copy_failed", "copy_outcome_unknown")) {
+                notify(result.detail)
                 render()
             }
         }
@@ -85,7 +85,26 @@ class CharacterDraftActivity : Activity() {
         })
         body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
-        if (handoff.get("seaartPendingState") == "x_post_review_pending") {
+        val stage = handoff.get("seaartPendingState")
+        val proof = handoff.get("seaartCopyProof")
+        when {
+            stage == SeaArtCopyGuard.STARTED || stage == "copy_interrupted_unknown" || (stage == SeaArtCopyGuard.REQUEST &&
+                handoff.get("seaartImportReservation").isNotEmpty()) -> body.addView(label(SeaArtCopyGuard.UNKNOWN))
+            stage == SeaArtCopyGuard.PREPARED && proof.isNotBlank() -> {
+                body.addView(label(SeaArtCopyGuard.BEFORE))
+                body.addView(button("確認済みの端末画像だけを再照合してコピー復旧") {
+                    scope.launch {
+                        val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity, proof)
+                        notify(result.detail.ifBlank { "復旧対象が変わったため保留しました" })
+                        render()
+                    }
+                })
+            }
+            stage == "copy_stopped" -> body.addView(label("コピー開始前に中止しました"))
+            stage == SeaArtCopyGuard.LOCAL -> body.addView(label("1枚を復旧しました。自動操作は停止中です"))
+            stage == SeaArtCopyGuard.PREPARED -> body.addView(label(SeaArtCopyGuard.CONFLICT))
+        }
+        if (stage == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
             body.addView(button("X投稿画面を開く（投稿前に確認）") {
                 val uris = handoff.get("seaartPostCopyUris").split("|")
@@ -130,9 +149,9 @@ class CharacterDraftActivity : Activity() {
             scope.launch {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
                 notify(when (result.status) {
-                    "imported" -> "投稿待ちに登録: " + result.detail
+                    "imported", "image_saved" -> result.detail
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
-                    "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
+                    "copy_outcome_unknown", "copy_failed" -> result.detail
                     "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
                     "not_found" -> "条件に合うSeaArt画像がまだありません"
                     else -> "照合結果: " + result.status
@@ -188,20 +207,31 @@ class CharacterDraftActivity : Activity() {
                 val count = repeatInput.text.toString().toIntOrNull()
                 if (count == null || count !in 1..20) { notify("1〜20回を指定してください"); return@button }
                 val settings = LocalSettings(this)
-                settings.put("seaartPendingId", id)
-                settings.put("seaartPendingPrompt", row.optString("prompt"))
-                settings.put("seaartPendingModel", modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" })
-                settings.put("seaartPendingLora", loraInput.text.toString())
-                settings.put("seaartRepeatTotal", count.toString())
-                settings.put("seaartRepeatCompleted", "0")
-                settings.put("seaartImagesInRound", "0")
-                settings.put("seaartImportedNames", "")
-                settings.put("seaartPostCopyUris", "")
-                settings.put("seaartXHandoffReady", "")
-                settings.put("seaartLastError", "")
-                settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
-                settings.put("seaartPendingState", "awaiting_create")
-                settings.put("seaartPendingSince", System.currentTimeMillis().toString())
+                if (settings.get("seaartPendingState") in setOf(SeaArtCopyGuard.PREPARED, SeaArtCopyGuard.STARTED) ||
+                    settings.get("seaartPendingState") == "copy_interrupted_unknown") {
+                    notify("コピー保留中です。保存結果を確認してください")
+                    return@button
+                }
+                if (!SeaArtDownloadImporter.configure {
+                    settings.put("seaartCopyProof", "")
+                    settings.put("seaartPendingId", id)
+                    settings.put("seaartPendingPrompt", row.optString("prompt"))
+                    settings.put("seaartPendingModel", modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" })
+                    settings.put("seaartPendingLora", loraInput.text.toString())
+                    settings.put("seaartRepeatTotal", count.toString())
+                    settings.put("seaartRepeatCompleted", "0")
+                    settings.put("seaartImagesInRound", "0")
+                    settings.put("seaartImportedNames", "")
+                    settings.put("seaartPostCopyUris", "")
+                    settings.put("seaartXHandoffReady", "")
+                    settings.put("seaartLastError", "")
+                    settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
+                    settings.put("seaartPendingState", "awaiting_create")
+                    settings.put("seaartPendingSince", System.currentTimeMillis().toString())
+                }) {
+                    notify("取り込み中です")
+                    return@button
+                }
                 notify("SeaArtで創作→モデル→LoRA→生成を自動操作します。ログイン済みであることを確認してください")
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
@@ -212,7 +242,7 @@ class CharacterDraftActivity : Activity() {
                 }
             })
             body.addView(button("SeaArt自動操作を中止") {
-                LocalSettings(this).put("seaartPendingState", "")
+                SeaArtDownloadImporter.stop(LocalSettings(this))
                 notify("SeaArt操作を中止しました")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {
@@ -243,7 +273,12 @@ class CharacterDraftActivity : Activity() {
             try {
                 contentResolver.takePersistableUriPermission(tree,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                LocalSettings(this).put("seaartDownloadTree", tree.toString())
+                if (!SeaArtDownloadImporter.configure {
+                    LocalSettings(this).put("seaartDownloadTree", tree.toString())
+                }) {
+                    notify("取り込み中のため変更していません")
+                    return
+                }
                 notify("投稿用コピーの保存先フォルダを設定しました（読み書き許可）")
             } catch (e: Exception) { notify("フォルダ許可を保存できません: " + e.message) }
             return
