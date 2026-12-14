@@ -7,7 +7,7 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Stores textual observations, not raw screenshots. Screenshots retain their separate 24h policy.
+ * Stores textual observations, not raw screenshots.
  * Short-term observations expire after one day; long-term notes require explicit promotion.
  */
 class VisualMemory(context: Context) {

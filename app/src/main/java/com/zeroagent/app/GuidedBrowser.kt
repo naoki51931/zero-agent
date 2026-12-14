@@ -4,8 +4,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Environment
-import java.io.File
-import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -125,15 +125,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
     var memoryOpen by remember { mutableStateOf(false) }
     var episodesOpen by remember { mutableStateOf(false) }
     var visionBusy by remember { mutableStateOf(false) }
-    fun captureDir(): File = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "ZeroAgent")
-    fun cleanupCaptures() {
-        val now = System.currentTimeMillis()
-        captureDir().listFiles()?.filter {
-            it.isFile && it.name.startsWith("page-") && it.name.endsWith(".png") &&
-                now - it.lastModified() >= 86_400_000L
-        }?.forEach { it.delete() }
-    }
-    LaunchedEffect(Unit) { cleanupCaptures() }
+    var captureStatus by remember { mutableStateOf("") }
     var lastCapturedUrl by remember { mutableStateOf("") }
     var guideVisible by remember { mutableStateOf(true) }
     var autoRun by remember { mutableStateOf(false) }
@@ -331,15 +323,19 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                                                     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                                     try {
                                                         pageView.draw(Canvas(bitmap))
-                                                        cleanupCaptures()
-                                                        val dir = captureDir()
-                                                        if (!dir.exists()) dir.mkdirs()
                                                         val name = "page-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".png"
                                                         val bytes = ByteArrayOutputStream().use { stream ->
-                                                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                                                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
                                                             stream.toByteArray()
                                                         }
-                                                        FileOutputStream(File(dir, name)).use { it.write(bytes) }
+                                                        scope.launch {
+                                                            captureStatus = withContext(Dispatchers.IO) {
+                                                                ScreenshotStore.save(
+                                                                    { context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) },
+                                                                    name, bytes
+                                                                ).message
+                                                            }
+                                                        }
                                                         if (visionEnabled && !visionBusy && apiKey.isNotBlank() && model.isNotBlank()) {
                                                             visionBusy = true
                                                             scope.launch {
@@ -359,11 +355,10 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                                                                 }
                                                             }
                                                         }
-                                                        message = "スクリーンショットを保存: " + name
                                                     } finally { bitmap.recycle() }
                                                 }
                                             } catch (e: Exception) {
-                                                message = "スクリーンショット保存失敗: " + (e.message ?: "不明なエラー")
+                                                captureStatus = "保存保留（画像を作成できません）"
                                             }
                                         }, 1300)
                                     }
@@ -399,7 +394,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                 if (visionBusy) Text("画像認識中…", style = MaterialTheme.typography.bodySmall)
                 if (visionResult.isNotBlank()) Text(visionResult, style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("保存したスクショは24時間経過後、次回起動・ページ移動時に削除", style = MaterialTheme.typography.bodySmall)
+                    Text("スクショは合計64 MiBまで。自動削除なし。", style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedButton(onClick = { memoryOpen = !memoryOpen; memoryNotes = visualMemory.list() }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (memoryOpen) "記憶を閉じる" else "短期・長期記憶を読み出す")
@@ -524,6 +519,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                         OutlinedButton(onClick = { proposal = null }) { Text("キャンセル") }
                     }
                 }
+                if (captureStatus.isNotBlank()) Text(captureStatus, style = MaterialTheme.typography.bodySmall)
                 if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = index > 0, onClick = { index--; proposal = null; moveToStep(index) }) { Text("前へ") }
