@@ -41,10 +41,9 @@ class OpenRouterGoalVerifierTest {
         var calls = 0
         assertFalse(verify { _, _ -> calls++; reply("""{"completed":true}""", "length") })
         assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(200, "{") })
-        assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(429) })
         assertFalse(verify { _, _ -> calls++; throw SocketTimeoutException() })
         assertFalse(verify { _, _ -> calls++; throw IOException() })
-        assertEquals(5, calls)
+        assertEquals(4, calls)
     }
 
     @Test fun rateLimitStopsBeforeProposal() = runBlocking {

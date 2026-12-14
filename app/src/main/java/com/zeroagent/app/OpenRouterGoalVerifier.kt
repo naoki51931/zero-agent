@@ -17,7 +17,8 @@ internal class OpenRouterGoalVerifier(private val gateway: OpenRouterActionGatew
         val result = gateway.complete(apiKey, model, messages)
         // Returning false here would let the caller request another paid action proposal.
         if (result is OpenRouterActionGateway.Outcome.Failed &&
-            result.reason == OpenRouterActionGateway.Failure.INSUFFICIENT_CREDITS) {
+            (result.reason == OpenRouterActionGateway.Failure.INSUFFICIENT_CREDITS ||
+                result.reason == OpenRouterActionGateway.Failure.RATE_LIMITED)) {
             result.stop()
         }
         return result is OpenRouterActionGateway.Outcome.Content && completed.matches(result.value)

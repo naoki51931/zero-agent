@@ -12,15 +12,20 @@ import org.json.JSONObject
 /** A single OpenRouter completion request. No retry, model fallback, or raw error text. */
 internal class OpenRouterActionGateway(private val transport: Transport) {
     fun interface Transport { suspend fun send(apiKey: String, payload: String): Reply }
-    class Reply(val code: Int, val body: String = "", val oversized: Boolean = false)
+    class Reply(val code: Int, val body: String = "", val oversized: Boolean = false,
+                val retryAfterSeconds: Long? = null)
     sealed interface Outcome {
         class Content(val value: String) : Outcome
-        data class Failed(val reason: Failure) : Outcome {
+        data class Failed(val reason: Failure, val retryAfterSeconds: Long? = null) : Outcome {
             fun stop(): Nothing = error(when (reason) {
                 Failure.INSUFFICIENT_CREDITS ->
                     "OpenRouterのクレジット不足（HTTP 402）で停止しました。アカウントの残高とAPIキーの利用上限を確認してください。"
                 Failure.AUTHORIZATION -> "OpenRouterの認証またはアクセス権限を確認してください。"
-                Failure.RATE_LIMITED -> "OpenRouterのリクエスト回数制限に達しました。"
+                Failure.RATE_LIMITED -> {
+                    val hint = retryAfterSeconds?.let { "再試行の目安は約${it}秒後です。" }
+                        ?: "時間をおいてから再度お試しください。"
+                    "OpenRouterのレート制限（HTTP 429）で停止しました。自動再試行は行いません。$hint"
+                }
                 Failure.TRANSPORT -> "OpenRouterとの通信に失敗しました。"
                 Failure.TIMEOUT -> "OpenRouterとの通信がタイムアウトしました。"
                 Failure.HTTP -> "OpenRouterでHTTPエラーが発生しました。"
@@ -61,7 +66,7 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
         return when (reply.code) {
             401, 403 -> Outcome.Failed(Failure.AUTHORIZATION)
             402 -> Outcome.Failed(Failure.INSUFFICIENT_CREDITS)
-            429 -> Outcome.Failed(Failure.RATE_LIMITED)
+            429 -> Outcome.Failed(Failure.RATE_LIMITED, reply.retryAfterSeconds)
             !in 200..299 -> Outcome.Failed(Failure.HTTP)
             else -> parse(reply)
         }
