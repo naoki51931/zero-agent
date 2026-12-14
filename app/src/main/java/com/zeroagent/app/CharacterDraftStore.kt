@@ -12,16 +12,17 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 
-import java.util.UUID
-
 /** Local staging queue; a single process-wide lock covers read–modify–write. */
 class CharacterDraftStore(private val context: Context) {
     private val dir = File(context.filesDir, "character_drafts").apply { mkdirs() }
     private val manifest = DraftManifest(File(dir, "drafts.json"))
     fun list(): JSONArray = manifest.read()
     fun add(draft: JSONObject): String = manifest.locked { rows ->
-        val id = UUID.randomUUID().toString()
-        draft.put("id", id).put("status", "awaiting_image").put("created_at", System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        var stamp = now
+        while (find(rows, stamp.toString()) != null) stamp++
+        val id = stamp.toString()
+        draft.put("id", id).put("status", "awaiting_image").put("created_at", now)
         manifest.write(rows.put(draft))
         id
     }
