@@ -61,6 +61,10 @@ class CharacterDraftActivity : Activity() {
         text = value; setOnClickListener { action() }
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
+    private fun readDrafts() = try { store.list() } catch (_: DraftManifest.Unavailable) {
+        notify("保存済み生成案を読み取れません。元のファイルは保持されています")
+        null
+    }
     private fun render() {
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
@@ -95,7 +99,7 @@ class CharacterDraftActivity : Activity() {
                     return@button
                 }
                 val draftId = handoff.get("seaartPendingId")
-                val drafts = store.list()
+                val drafts = readDrafts() ?: return@button
                 val draft = (0 until drafts.length()).mapNotNull { drafts.optJSONObject(it) }
                     .firstOrNull { it.optString("id") == draftId }
                 val caption = draft?.optString("caption").orEmpty().take(280)
@@ -141,6 +145,7 @@ class CharacterDraftActivity : Activity() {
             }
         })
         body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）") {
+            if (readDrafts() == null) return@button
             val settings = LocalSettings(this)
             if (settings.get("apiKey").isBlank() || settings.get("model").isBlank()) {
                 notify("OpenRouter APIキーとモデルを設定してください")
@@ -155,7 +160,7 @@ class CharacterDraftActivity : Activity() {
                 } catch (e: Exception) { notify("キャラ選択失敗: " + e.message.orEmpty().take(130)) }
             }
         })
-        val rows = store.list()
+        val rows = readDrafts() ?: return
         body.addView(label("保存済み生成案: " + rows.length() + " 件", 18f))
         for (i in rows.length() - 1 downTo 0) {
             val row = rows.optJSONObject(i) ?: continue
@@ -179,8 +184,10 @@ class CharacterDraftActivity : Activity() {
             body.addView(modelInput)
             body.addView(loraInput)
             body.addView(button("モデル・LoRAを保存") {
-                store.updateGenerationSettings(id, modelInput.text.toString(), loraInput.text.toString())
-                notify("モデル・LoRA設定を保存しました")
+                try {
+                    if (store.updateGenerationSettings(id, modelInput.text.toString(), loraInput.text.toString()))
+                        notify("モデル・LoRA設定を保存しました")
+                } catch (_: java.io.IOException) { notify("設定を保存できませんでした。元の生成案は保持されています") }
             })
             val repeatInput = EditText(this).apply { hint = "生成回数（1〜20）"; inputType = InputType.TYPE_CLASS_NUMBER; setText("1") }
             body.addView(repeatInput)
