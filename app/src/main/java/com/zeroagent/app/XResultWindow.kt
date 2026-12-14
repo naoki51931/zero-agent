@@ -5,7 +5,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 /** A partial traversal must never hide a conflicting marker or an authentication prompt. */
 internal object XResultWindow {
     fun owns(node: AccessibilityNodeInfo, window: Int) =
-        window >= 0 && node.windowId == window && node.packageName?.toString() == "com.twitter.android"
+        XResultScan.owns(window, node.windowId, node.packageName?.toString())
 
     fun <T> read(root: AccessibilityNodeInfo, window: Int, current: () -> Boolean,
                  use: (List<AccessibilityNodeInfo>, List<XSearchEvidence.Node>) -> T): T? {

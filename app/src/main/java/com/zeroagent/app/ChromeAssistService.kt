@@ -489,8 +489,8 @@ class ChromeAssistService : AccessibilityService() {
                     XResultRecovery.Outcome.TIMED_OUT -> {
                         incomplete = true
                         val reason = when (observed) {
-                            XResultRecovery.Outcome.BLOCKED -> "認証・入力画面を検出したため停止しました"
-                            XResultRecovery.Outcome.WRONG_WINDOW -> "X以外の画面に切り替わったため停止しました"
+                            XResultRecovery.Outcome.BLOCKED -> "認証・制限の表示または観測不足のため停止しました"
+                            XResultRecovery.Outcome.WRONG_WINDOW -> "検索確定時のXウィンドウから切り替わったため停止しました"
                             else -> "指定した語の検索結果を確認できず時間切れになりました"
                         }
                         log.record("research_stopped", "results_observation=" + observed.name)

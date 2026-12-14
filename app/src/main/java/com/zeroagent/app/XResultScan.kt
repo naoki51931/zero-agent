@@ -1,6 +1,9 @@
 package com.zeroagent.app
 
 internal object XResultScan {
+    fun owns(expected: Int, actual: Int, owner: String?) =
+        expected >= 0 && actual == expected && owner == "com.twitter.android"
+
     fun <T : Any> complete(root: T, inspect: (T) -> Boolean, count: (T) -> Int,
                            child: (T, Int) -> T?, release: (T) -> Unit): Boolean {
         var visited = 0

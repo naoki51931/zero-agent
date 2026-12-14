@@ -16,6 +16,8 @@ class XResultProofTest {
 
     @Test fun exactResultsAndExplicitEmptyAreSeparate() {
         check(Destination.RESULTS, header)
+        check(Destination.UNCONFIRMED, header.copy(text = header.text + " "))
+        check(Destination.UNCONFIRMED, header.copy(text = "Search results for  $query"))
         check(Destination.EMPTY, ui("search_results_empty", "No results for $query"))
         check(Destination.UNCONFIRMED, ui("search_results_empty", header.text))
         check(Destination.UNCONFIRMED, header.copy(text = "Search results for A b"))
@@ -40,6 +42,14 @@ class XResultProofTest {
         check(Destination.UNCONFIRMED, header, input.copy(focused = false))
         check(Destination.UNCONFIRMED, header, ui("account_locked"))
         check(Destination.UNCONFIRMED, header, Node(text = "Rate limit exceeded"))
+    }
+
+    @Test fun onlyKnownSameWindowAndExactPackageAreAccepted() {
+        assertTrue(XResultScan.owns(7, 7, "com.twitter.android"))
+        assertFalse(XResultScan.owns(7, 8, "com.twitter.android"))
+        assertFalse(XResultScan.owns(-1, -1, "com.twitter.android"))
+        assertFalse(XResultScan.owns(7, 7, "com.twitter.android.fake"))
+        assertFalse(XResultScan.owns(7, 7, null))
     }
 
     @Test fun incompleteTreeCannotAuthorizeEvenAfterSeeingHeader() {

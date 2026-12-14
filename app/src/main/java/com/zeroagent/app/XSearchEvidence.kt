@@ -23,7 +23,7 @@ internal object XSearchEvidence {
         "login_password", "password", "login_button", "signup_button", "sign_in_button")
     private val found = listOf(
         Regex("^search results (?:for|matching) (.+)$", RegexOption.IGNORE_CASE),
-        Regex("^検索結果\\s*[:：]\\s*(.+)$"),
+        Regex("^検索結果\\s*[:：] ?(.+)$"),
         Regex("^「(.+)」の検索結果$")
     )
     private val empty = listOf(
@@ -34,7 +34,7 @@ internal object XSearchEvidence {
     private fun normalized(value: String): String = value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
     private fun id(node: Node): String = node.resourceId.takeIf { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
     private fun quotedQuery(value: String): String {
-        val s = value.trim()
+        val s = value
         return when {
             s.length >= 2 && ((s.first() == '"' && s.last() == '"') ||
                 (s.first() == '“' && s.last() == '”') || (s.first() == '「' && s.last() == '」')) ->
