@@ -1,6 +1,6 @@
 package com.zeroagent.app
 
-/** Configuration handoff only. Never read or write an applied generation request. */
+/** Configuration and redraw handoff only. Never read or write an applied generation request. */
 internal class RepeatDrafts(inputs: Map<String, String> = emptyMap()) {
     private val counts = buildMap<String, Int> {
         for ((id, text) in inputs) {
