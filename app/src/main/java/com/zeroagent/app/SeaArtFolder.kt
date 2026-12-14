@@ -60,6 +60,16 @@ internal object SeaArtFolder {
         return fields.joinToString("") { "${it.length}:$it" }
     }
 
+    fun canScan(state: String, manual: Boolean) =
+        state == "download_requested" || (manual && state == LOCAL_PENDING)
+
+    fun afterCopy(localOnly: Boolean, images: Int, completedBefore: Int, total: Int): String = when {
+        images == 4 && completedBefore + 1 == total -> "x_post_review_pending"
+        localOnly -> LOCAL_SAVED
+        images < 4 -> "awaiting_download"
+        else -> "awaiting_generate"
+    }
+
     fun matches(request: String, recorded: String, reservation: String) =
         request.isNotEmpty() && request == recorded && reservation.isEmpty()
 }

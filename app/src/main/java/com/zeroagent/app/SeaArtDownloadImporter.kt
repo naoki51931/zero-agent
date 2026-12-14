@@ -25,25 +25,25 @@ object SeaArtDownloadImporter {
 
     private suspend fun scanOnce(context: Context, manual: Boolean): Result = withContext(Dispatchers.IO) {
         val settings = LocalSettings(context)
+        val recorded = settings.get("seaartDownloadRequest")
         val id = settings.get("seaartPendingId")
         val state = settings.get("seaartPendingState")
-        val recovery = state == LOCAL_PENDING
-        if (recovery && !manual) return@withContext Result("not_pending")
+        if (!SeaArtFolder.canScan(state, manual)) return@withContext Result("not_pending")
         val since = settings.get("seaartDownloadIntentAt").toLongOrNull() ?: 0L
         val expectedName = settings.get("seaartExpectedDownloadName")
         val assetId = settings.get("seaartSelectedAssetId")
-        if (id.isBlank() || (!recovery && state != "download_requested") || since <= 0L || expectedName.isBlank() || assetId.isBlank() ||
+        if (id.isBlank() || since <= 0L || expectedName.isBlank() || assetId.isBlank() ||
             assetId !in settings.get("seaartRequestedAssetIds").split(','))
             return@withContext Result("not_pending")
         if (settings.get("seaartImportReservation") == assetId) return@withContext Result("copy_outcome_unknown")
         val rawTree = settings.get(SeaArtFolder.KEY)
-        val recorded = settings.get("seaartDownloadRequest")
         fun current() = settings.get("seaartPendingState") == state &&
             settings.get("seaartDownloadRequest") == recorded &&
             SeaArtFolder.matches(SeaArtFolder.request { settings.get(it) }, recorded,
                 settings.get("seaartImportReservation"))
         fun pause(access: FolderAccess): Result {
             if (settings.get("seaartPendingState") == state && settings.get("seaartPendingId") == id &&
+                settings.get("seaartDownloadRequest") == recorded &&
                 settings.get("seaartDownloadIntentAt") == since.toString()) {
                 settings.putAllDurably("seaartPendingState" to LOCAL_PENDING, "seaartLastError" to access.message)
             }
@@ -103,7 +103,11 @@ object SeaArtDownloadImporter {
                 "webp" -> "image/webp"
                 else -> return@withContext Result("unsupported_format")
             }
-            val completedBefore = settings.get("seaartRepeatCompleted").toIntOrNull() ?: 0
+            val completedBefore = settings.get("seaartRepeatCompleted").toIntOrNull()
+            val total = settings.get("seaartRepeatTotal").toIntOrNull()
+            val saved = settings.get("seaartImagesInRound").toIntOrNull()
+            if (total == null || total !in 1..20 || completedBefore == null || completedBefore !in 0 until total ||
+                saved == null || saved !in 0..3) return@withContext Result("request_mismatch")
             val safeId = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
             val copyName = "post_seaart_${safeId}_${completedBefore + 1}_${System.currentTimeMillis()}.$extension"
             // Never retry a copy after an interruption with an uncertain result.
@@ -127,29 +131,22 @@ object SeaArtDownloadImporter {
             }
             if (settings.get("seaartPendingState") != state ||
                 settings.get("seaartDownloadRequest") != recorded) return@withContext Result("copy_outcome_unknown")
-            settings.put("seaartPostCopyName", copyName)
             val previousUris = settings.get("seaartPostCopyUris")
-            settings.put("seaartPostCopyUris", listOf(previousUris, copyUri.toString()).filter { it.isNotBlank() }.joinToString("|"))
-            settings.put("seaartImportedNames", (used + name).joinToString("\\n"))
-            val imagesInRound = (settings.get("seaartImagesInRound").toIntOrNull() ?: 0) + 1
-            settings.put("seaartImagesInRound", imagesInRound.toString())
-            if (imagesInRound < 4) {
-                settings.put("seaartPendingState", if (recovery) LOCAL_SAVED else "awaiting_download")
-                settings.put("seaartImportedFilename", name)
-                return@withContext Result("image_saved", "Saved $imagesInRound / 4")
-            }
-            settings.put("seaartImagesInRound", "0")
-            val completed = (settings.get("seaartRepeatCompleted").toIntOrNull() ?: 0) + 1
-            val total = (settings.get("seaartRepeatTotal").toIntOrNull() ?: 1).coerceIn(1, 20)
-            settings.put("seaartRepeatCompleted", completed.toString())
-            settings.put("seaartPendingState", when {
-                completed >= total -> "x_post_review_pending"
-                recovery -> LOCAL_SAVED
-                else -> "awaiting_generate"
-            })
-            if (completed >= total) settings.put("seaartXHandoffReady", id)
-            settings.put("seaartImportedFilename", name)
-            Result("imported", copyName)
+            val images = saved + 1
+            val next = SeaArtFolder.afterCopy(manual, images, completedBefore, total)
+            // Publish the counters, evidence and next state together. Keep the reservation on failure.
+            val updates = mutableListOf(
+                "seaartPostCopyName" to copyName,
+                "seaartPostCopyUris" to listOf(previousUris, copyUri.toString()).filter { it.isNotBlank() }.joinToString("|"),
+                "seaartImportedNames" to (used + name).joinToString("\\n"),
+                "seaartImportedFilename" to name,
+                "seaartImagesInRound" to (images % 4).toString(),
+                "seaartPendingState" to next
+            )
+            if (images == 4) updates.add("seaartRepeatCompleted" to (completedBefore + 1).toString())
+            if (next == "x_post_review_pending") updates.add("seaartXHandoffReady" to id)
+            if (!settings.putAllDurably(*updates.toTypedArray())) return@withContext Result("copy_outcome_unknown")
+            if (images == 4) Result("imported", copyName) else Result("image_saved", "Saved $images / 4")
         } catch (e: SecurityException) {
             pause(FolderAccess.LOST)
         } catch (e: Exception) {

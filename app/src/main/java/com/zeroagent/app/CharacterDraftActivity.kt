@@ -43,6 +43,14 @@ class CharacterDraftActivity : Activity() {
         setContentView(scroll)
         render()
     }
+    private lateinit var folderStatus: TextView
+
+    override fun onResume() {
+        super.onResume()
+        // Returning from the picker (including cancellation) must never start an import.
+        folderStatus.text = SeaArtFolder.access(this, LocalSettings(this).get(SeaArtFolder.KEY)).message
+    }
+
     private var selection: List<String>? = null
 
     private fun folderContext(settings: LocalSettings) = listOf(
@@ -143,7 +151,8 @@ class CharacterDraftActivity : Activity() {
             })
             body.addView(label("Xで投稿ボタンを押すまでは公開されません。画像が5枚以上ある場合は最初の4枚を共有します。"))
         }
-        body.addView(label(SeaArtFolder.access(this, handoff.get(SeaArtFolder.KEY)).message))
+        folderStatus = label(SeaArtFolder.access(this, handoff.get(SeaArtFolder.KEY)).message)
+        body.addView(folderStatus)
         when (handoff.get("seaartPendingState")) {
             LOCAL_PENDING -> body.addView(label("元のフォルダを再選択し、下の照合ボタンで1枚だけ取り込めます。生成・ダウンロードは再開しません。"))
             LOCAL_SAVED -> body.addView(label("復旧分を取り込みました。自動操作は停止中です。"))
@@ -153,7 +162,7 @@ class CharacterDraftActivity : Activity() {
             scope.launch {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity, manual = true)
                 notify(when (result.status) {
-                    "imported" -> "投稿待ちに登録: " + result.detail
+                    "imported" -> "4枚の保存を確認しました。自動操作は停止中です"
                     "permission_needed" -> result.detail
                     "image_saved" -> "画像を取り込みました（セット内 ${LocalSettings(this@CharacterDraftActivity).get("seaartImagesInRound")}/4 枚）"
                     "request_mismatch" -> "元の保存先と処理記録を照合できません。自動取込はできません"
@@ -276,7 +285,7 @@ class CharacterDraftActivity : Activity() {
             val original = selection
             selection = null
             val tree = data?.data
-            if (resultCode != RESULT_OK || tree == null || original == null) {
+            if (resultCode != RESULT_OK || data == null || tree == null || original == null) {
                 notify("フォルダの再設定を中止しました。保存先は変更していません")
                 return
             }

@@ -46,4 +46,18 @@ class SeaArtFolderTest {
             fields[key] = original
         }
     }
+
+    @Test fun recoveryRequiresManualScanAndCannotTriggerBrowserOrNextPaidSet() {
+        assertFalse(SeaArtFolder.canScan(LOCAL_PENDING, manual = false))
+        assertTrue(SeaArtFolder.canScan(LOCAL_PENDING, manual = true))
+        for (images in 1..4) {
+            val next = SeaArtFolder.afterCopy(true, images, 0, 2)
+            assertEquals(LOCAL_SAVED, next)
+            assertFalse(SeaArtFolder.canScan(next, manual = true))
+            assertFalse(SeaArtFolder.canScan(next, manual = false))
+        }
+        assertEquals("x_post_review_pending", SeaArtFolder.afterCopy(true, 4, 1, 2))
+        assertEquals("awaiting_download", SeaArtFolder.afterCopy(false, 3, 0, 2))
+        assertEquals("awaiting_generate", SeaArtFolder.afterCopy(false, 4, 0, 2))
+    }
 }
