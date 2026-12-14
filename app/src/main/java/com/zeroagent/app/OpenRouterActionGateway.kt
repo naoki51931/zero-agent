@@ -3,6 +3,8 @@ package com.zeroagent.app
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -32,6 +34,7 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
             return Outcome.Failed(Failure.CONFIGURATION)
         }
         val payload = JSONObject().put("model", selectedModel).put("messages", messages).toString()
+        currentCoroutineContext().ensureActive()
         val reply = try {
             transport.send(key, payload)
         } catch (e: CancellationException) {
@@ -40,6 +43,9 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
             return Outcome.Failed(Failure.TIMEOUT)
         } catch (_: IOException) {
             return Outcome.Failed(Failure.TRANSPORT)
+        } finally {
+            // A transport may finish normally or throw IOException after stop.
+            currentCoroutineContext().ensureActive()
         }
         return when (reply.code) {
             401, 403 -> Outcome.Failed(Failure.AUTHORIZATION)
