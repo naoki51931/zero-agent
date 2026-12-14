@@ -232,10 +232,18 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 } else trace("waiting for creation editor after model detail")
                 return
             }
+            val requestedModel = settings.get("seaartPendingModel").ifBlank { "GR-Illustrious 3in1" }
+            val header = nodes.filter(::inHeader)
+            val headerLabels = header.map(::label).filter { it.isNotBlank() }
+            // A node's text and description are alternative labels, never title fragments.
+            val titles = header.map { node ->
+                SeaArtModelTitle.singleLabel(node.text?.toString(), node.contentDescription?.toString())
+            }
+            val modelInEditorHeader = onCreatePage && SeaArtModelTitle.unique(requestedModel, titles)
             if (state == "awaiting_model_verification") {
                 if (!onCreatePage) { trace("model verification waiting for editor"); return }
-                val target = settings.get("seaartPendingModel").ifBlank { "GR-Illustrious 3in1" }
-                if (nodes.any { inHeader(it) && label(it).contains(target, true) }) {
+                val target = requestedModel
+                if (modelInEditorHeader && titles.any { it.equals(target, true) }) {
                     trace("model verified in creation editor header: " + target.take(60))
                     settings.put("seaartModelConfirmed", settings.get("seaartPendingSince"))
                     next("awaiting_lora_menu")
@@ -246,30 +254,20 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 }
                 return
             }
-            // The user may choose the checkpoint manually. The editor's top
-            // model label is authoritative for this opt-in workflow; do not
-            // click model result cards, which open /models/detail instead.
-            val requestedModel = settings.get("seaartPendingModel").ifBlank { "GR-Illustrious 3in1" }
-            // Chrome may expose the model title as separate accessibility
-            // text nodes (e.g. "GR-Illustrious" and "3in1").
-            val headerLabels = nodes.filter(::inHeader).map(::label)
-                .filter { it.isNotBlank() }
-            fun normalizeModel(value: String): String =
-                value.lowercase(java.util.Locale.ROOT)
-                    .replace(Regex("""[\s_\-]+"""), "")
-            val expected = normalizeModel(requestedModel)
-            val combinedHeader = normalizeModel(headerLabels.joinToString(" "))
-            val modelInEditorHeader = onCreatePage && (
-                headerLabels.any { normalizeModel(it).contains(expected) } ||
-                    combinedHeader.contains(expected)
-                )
             if (state == "awaiting_model_menu") {
                 trace("model checkpoint check onCreatePage=$onCreatePage headerMatch=$modelInEditorHeader target=${requestedModel.take(70)} header=${headerLabels.filter { it.contains("model", true) || it.contains("モデル") || it.contains("illustrious", true) || it.contains("3in1", true) }.take(8).joinToString(" | ").take(260)}")
             }
-            if (modelInEditorHeader && state in setOf(
-                    "awaiting_create", "awaiting_create_navigation",
-                    "awaiting_model_menu", "awaiting_model_choice",
-                    "awaiting_model_choice_review", "awaiting_model_verification")) {
+            val checkingModel = state in setOf(
+                "awaiting_create", "awaiting_create_navigation", "awaiting_model_menu",
+                "awaiting_model_choice", "awaiting_model_choice_review"
+            )
+            if (checkingModel && onCreatePage && !modelInEditorHeader &&
+                SeaArtModelTitle.wouldHaveAdvanced(requestedModel, headerLabels)) {
+                settings.put("seaartLastError", "モデル名の完全一致を一意に確認できません")
+                next("model_verification_failed")
+                return
+            }
+            if (modelInEditorHeader && checkingModel) {
                 trace("active model confirmed: " + requestedModel.take(70) +
                     "; continuing without reopening model selector")
                 settings.put("seaartModelConfirmed", settings.get("seaartPendingSince"))
