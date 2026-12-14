@@ -47,6 +47,22 @@ class OpenRouterGoalVerifierTest {
         assertEquals(5, calls)
     }
 
+    @Test fun insufficientCreditsStopsBeforeAnotherRequest() {
+        var calls = 0
+        val failure = assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                verify { _, _ ->
+                    calls++
+                    OpenRouterActionGateway.Reply(402, reply("""{"completed":true}""").body)
+                }
+            }
+        }
+        assertEquals(1, calls)
+        val message = failure.message.orEmpty()
+        assertTrue(message.contains("クレジット不足") && message.contains("残高"))
+        assertFalse(message.contains("mock-key") || message.contains("completed"))
+    }
+
     @Test fun cancellationPropagatesWithoutRetry() = runBlocking {
         val cancellation = CancellationException("stopped")
         var calls = 0
