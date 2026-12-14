@@ -8,7 +8,7 @@ internal object XSearchEvidence {
     data class Node(
         val resourceId: String = "", val hint: String = "", val text: String = "", val description: String = "",
         val visible: Boolean = true, val editable: Boolean = false, val focused: Boolean = false,
-        val clickable: Boolean = false, val password: Boolean = false
+        val clickable: Boolean = false, val password: Boolean = false, val enabled: Boolean = true
     )
 
     private const val prefix = "com.twitter.android:id/"
@@ -45,14 +45,27 @@ internal object XSearchEvidence {
     private fun labels(node: Node): List<String> = listOf(node.text, node.description).filter { it.isNotBlank() }
     fun isBlocked(nodes: List<Node>): Boolean = nodes.any { it.visible && (it.password || id(it) in blockedIds) }
 
+    private fun isField(node: Node) = node.visible && node.editable && !node.password &&
+        (id(node) in fieldIds || (node.resourceId.isBlank() && normalized(node.hint) in searchHints))
+
     fun searchField(nodes: List<Node>): Int? {
         if (isBlocked(nodes)) return null
-        return nodes.indices.singleOrNull { index ->
-            val node = nodes[index]
-            node.visible && node.editable && !node.password &&
-                (id(node) in fieldIds || (node.resourceId.isBlank() && normalized(node.hint) in searchHints))
+        return nodes.indices.singleOrNull { isField(nodes[it]) }
+    }
+
+    fun inputScreen(nodes: List<Node>): XSearchNavigation.Screen {
+        if (nodes.isEmpty() || isBlocked(nodes)) return XSearchNavigation.Screen.STOP
+        if (nodes.none(::isField)) return XSearchNavigation.Screen.OTHER_X
+        val index = searchField(nodes) ?: return XSearchNavigation.Screen.STOP
+        return when {
+            !nodes[index].enabled -> XSearchNavigation.Screen.STOP
+            nodes[index].focused -> XSearchNavigation.Screen.EDITABLE
+            else -> XSearchNavigation.Screen.WAIT_FOCUS
         }
     }
+
+    fun focusedField(nodes: List<Node>): Int? =
+        searchField(nodes)?.takeIf { nodes[it].enabled && nodes[it].focused }
 
     fun searchEntry(nodes: List<Node>): Int? {
         if (isBlocked(nodes)) return null
@@ -64,14 +77,15 @@ internal object XSearchEvidence {
     }
 
     fun confirmedInput(nodes: List<Node>, query: String): Int? =
-        searchField(nodes)?.takeIf { query.isNotBlank() && normalized(nodes[it].text) == normalized(query) }
+        searchField(nodes)?.takeIf { query.isNotBlank() && nodes[it].text == query }
 
     fun submitButton(nodes: List<Node>, query: String): Int? {
         if (confirmedInput(nodes, query) == null) return null
-        return nodes.indices.singleOrNull { index ->
-            val node = nodes[index]
-            node.visible && node.clickable && !node.editable && id(node) in submitIds &&
-                labels(node).any { normalized(it) in submitLabels }
+        val index = nodes.indices.singleOrNull { nodes[it].visible && id(nodes[it]) in submitIds } ?: return null
+        val node = nodes[index]
+        val names = labels(node)
+        return index.takeIf {
+            node.clickable && !node.editable && names.isNotEmpty() && names.all { normalized(it) in submitLabels }
         }
     }
 
