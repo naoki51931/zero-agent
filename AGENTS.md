@@ -37,7 +37,7 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 大規模なインターフェース分割と操作エンジンの全面再構築は長期の正式な開発目標。短期の安定化を妨げないよう、既存コードをアダプターで包み、段階的に責務を移す。
 
-- AgentCore、ObservationProvider、ActionExecutor、PolicyGate、ModelGateway、SkillEngine、RecoveryEngine、SkillStore、JobStore、AuditLoggerの契約を分離する。
+- AgentCore、ObservationProvider、ActionExecutor、PolicyGate、ModelGateway、SkillEngine、ResultVerifier、RecoveryEngine、SkillStore、JobStore、AuditLoggerの契約を分離する。
 - ObservationにはID、時刻、対象パッケージ、画面範囲、UIノード、必要時の画像/OCRを含める。Actionには観測ID、操作種別、対象、期待条件、タイムアウト、リスクを含める。Resultには操作ID、状態、観測結果、エラー分類を含める。
 - 状態遷移は観測・計画・承認・実行・検証・復旧・停止を明示し、キャンセルを全処理へ伝播させる。操作は直列化し、古い観測や不明な操作を拒否する。
 - LLMの出力は構造化して検証する。直接実行しない。PolicyGateを通し、認証情報・外部送信・有料操作の境界を守る。
@@ -46,3 +46,12 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 新旧切替とロールバック手段を維持し、成功率、誤操作、処理時間、API費用、停止・復旧を比較する。合格前に旧エンジンを削除しない。
 - 新規DBやスケジューラーは必須とせず、永続化・再開の実測要件に基づき採用を判断する。
 - 各段階でREADMEの実装状況を更新し、設計済み・実装済み・テスト合格を区別する。
+
+## 正式仕様・継続開発
+- SeaArtは1セット4枚固定。S04は除外し変更禁止。生成受付、新規結果、個別保存、4枚完了を独立検証する。結果不明の有料操作は再送しない。
+- X検索は前面確認、タップ、再観測、入力可能状態とフォーカス確認、入力、文字列照合、検索確定、結果検証の順。画像取得と本文収集を分離する。
+- CDN、URL欠落、旧画像の画面外移動、保存名・時刻の差には確実な代替証拠を追加し、安全条件を単純に削除しない。
+- 全OpenRouter通信をModelGatewayへ集約し、モデル能力、構造化出力、キャンセル、時間・トークン・料金上限を管理する。ResultVerifierを独立させる。
+- BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
+- Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
+- 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
