@@ -115,3 +115,12 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+
+## 追加 CI 課題（既存96項目の集計外）
+
+### CI-01 API 35 計装用 JUnit 取得失敗（中・実装済み、効果確認待ち）
+- 基準 main 33a5be554fe5550067cf6104e6a4501e98116140。Android Build 49262516799 成功。対象は .github/workflows/emulator-test.yml。
+- #128 run 49358585328、e1df45eed6435cef96dc9f4e9d9cdb0742d1cce3。attempt 1 は起動確認後の checkDebugAndroidTestAarMetadata で debugAndroidTestRuntimeClasspath の JUnit 4.13.2 POM が Maven Central HTTP 429。キャッシュ復元記録あり。attempt 2 は同一 SHA で計装2件完了。#125 run 49339794123 初回は同じ構成で JUnit 未検出、HTTP コード不明。
+- 別件の #126 run 49346293376 初回はサービス設定読み戻し null で計装前に失敗。原因未確定、変更対象外。
+- 同一リポジトリの PR 内で Gradle キャッシュ保存を許可し、AAR 検査と計装 APK 作成を起動前に実行。公式取得先・試験条件は維持。初回の取得成功や負荷低減は保証しない。PR と head SHA 別の CI 結果は当該ドラフト PR で管理。実機・実サービス未検証。
