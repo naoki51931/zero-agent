@@ -26,6 +26,7 @@ import org.json.JSONObject
 /** Human-reviewed SeaArt handoff; imported images stay in private app storage. */
 class CharacterDraftActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val manualScan = ManualScanLauncher()
     private lateinit var body: LinearLayout
     private lateinit var store: CharacterDraftStore
     private var pendingId: String? = null
@@ -127,7 +128,7 @@ class CharacterDraftActivity : Activity() {
             }, 102)
         })
         body.addView(button("SeaArtダウンロードを照合して自動取り込み") {
-            scope.launch {
+            manualScan.start(scope) {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
                 notify(when (result.status) {
                     "imported" -> "投稿待ちに登録: " + result.detail
