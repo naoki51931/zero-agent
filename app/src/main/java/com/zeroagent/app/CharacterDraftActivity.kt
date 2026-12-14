@@ -30,6 +30,11 @@ class CharacterDraftActivity : Activity() {
     private lateinit var store: CharacterDraftStore
     private var pendingId: String? = null
 
+    private val repeatInputs = mutableMapOf<String, EditText>()
+
+    override fun onRetainNonConfigurationInstance(): Any =
+        RepeatDrafts(repeatInputs.mapValues { it.value.text.toString() })
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = CharacterDraftStore(this)
@@ -41,7 +46,7 @@ class CharacterDraftActivity : Activity() {
         }
         scroll.addView(body)
         setContentView(scroll)
-        render()
+        render(lastNonConfigurationInstance as? RepeatDrafts ?: RepeatDrafts())
     }
     override fun onResume() {
         super.onResume()
@@ -61,7 +66,8 @@ class CharacterDraftActivity : Activity() {
         text = value; setOnClickListener { action() }
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    private fun render() {
+    private fun render(drafts: RepeatDrafts = RepeatDrafts()) {
+        repeatInputs.clear()
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
@@ -182,7 +188,12 @@ class CharacterDraftActivity : Activity() {
                 store.updateGenerationSettings(id, modelInput.text.toString(), loraInput.text.toString())
                 notify("モデル・LoRA設定を保存しました")
             })
-            val repeatInput = EditText(this).apply { hint = "生成回数（1〜20）"; inputType = InputType.TYPE_CLASS_NUMBER; setText("1") }
+            val repeatInput = EditText(this).apply {
+                hint = "生成回数（1〜20）"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(drafts.initialText(id))
+            }
+            repeatInputs[id] = repeatInput
             body.addView(repeatInput)
             body.addView(button("SeaArt指定回数生成を開始") {
                 val count = repeatInput.text.toString().toIntOrNull()
