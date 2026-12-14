@@ -11,7 +11,7 @@
 
 ## 初回基準
 
-- main: [5b422b6](https://github.com/naoki51931/zero-agent/commit/5b422b696f15a4d7f2ce9ad6c728507df0f29b74)。[Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49259746417) は成功。[API 35](https://github.com/naoki51931/zero-agent/actions/runs/49259746392) の初回はActivity起動後、サービス設定の値が `null` となり、その後 `adb: device offline` を記録。計装は未実行。根本原因は未確定、同一SHAを再実行。ビルド成功を個別機能の完成としない。
+- main: [5b422b6](https://github.com/naoki51931/zero-agent/commit/5b422b696f15a4d7f2ce9ad6c728507df0f29b74)。[Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49259746417) は成功。[API 35](https://github.com/naoki51931/zero-agent/actions/runs/49259746392) の初回はActivity起動後、サービス設定の値が `null` となり、その後 `adb: device offline` を記録。計装は未実行。根本原因は未確定。[同一SHAの再実行](https://github.com/naoki51931/zero-agent/actions/runs/49259746392/attempts/2) は起動・SeaArt模擬計装1件とも合格。ビルド成功を個別機能の完成としない。
 
 ## SeaArt自動操作（14件）
 
@@ -25,7 +25,7 @@
 | S07 | Googleログインなどの認証画面からの復帰と自動再開を改善する。 | — | `SeaArtAndroidFlow.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | S08 | モデル名の表記変更や分割表示に対応する。 | — | `SeaArtAndroidFlow.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | S09 | LoRAの選択結果を検証する。 | — | `SeaArtAndroidFlow.kt` | — | — | — | — | — | — | — | 未調査 | — |
-| S10 | プロンプトの部分一致による誤確認を防止する。 | 高 | SeaArtAndroidFlow.kt | 同じ冒頭60文字で後半が異なる | 5b422b6で冒頭一致・省略表示が通る分岐を確認 | 一意な作成欄の全文完全一致を要求 | e44d1f9 | [#109](https://github.com/naoki51931/zero-agent/pull/109) | JVM・APK合格 [49261360938](https://github.com/naoki51931/zero-agent/actions/runs/49261360938)、API 35 確認中 [49261361108](https://github.com/naoki51931/zero-agent/actions/runs/49261361108) | 未検証 | CI合格 | 実Chromeで作成欄の識別可否を検証 |
+| S10 | プロンプトの部分一致による誤確認を防止する。 | 高 | SeaArtAndroidFlow.kt | 同じ冒頭60文字で後半が異なる | 5b422b6で冒頭一致・省略表示が通る分岐を確認 | 一意な作成欄の全文完全一致を要求 | e44d1f9 | [#109](https://github.com/naoki51931/zero-agent/pull/109) | JVM・APK合格 [49261360938](https://github.com/naoki51931/zero-agent/actions/runs/49261360938)、API 35起動・既存計装合格 [49261361108](https://github.com/naoki51931/zero-agent/actions/runs/49261361108) | 未検証 | CI合格 | 実Chromeで作成欄の識別可否を検証 |
 | S11 | 生成ボタンの表示や画面構成の変更に対応する。 | — | `SeaArtAndroidFlow.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | S12 | 保存ファイルの更新日時が取得できない場合の代替検証方法を実装する。 | — | `SeaArtDownloadImporter.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | S13 | 保存先フォルダの権限失効を検出し、再設定できるようにする。 | — | `SeaArtDownloadImporter.kt` | — | — | — | — | — | — | — | 未調査 | — |
@@ -45,7 +45,7 @@
 | X07 | 投稿URLの取得精度を改善する。 | — | `ChromeAssistService.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | X08 | いいね数の省略表記や言語別表記に対応する。 | — | `ChromeAssistService.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | X09 | スクロール時の投稿取りこぼしを防止する。 | — | `ChromeAssistService.kt` | — | — | — | — | — | — | — | 未調査 | — |
-| X10 | スクリーンショット取得とテキスト投稿収集を分離する。 | 高 | ChromeAssistService.kt | 撮影不可（API 26–29）または撮影失敗 | 5b422b6のソースで、撮影成功に検証済み・候補テキストの収集が依存すると確認 | テキスト収集を撮影結果から分離 | 1cac02f | [#107](https://github.com/naoki51931/zero-agent/pull/107) | JVM・APK合格 [49261204110](https://github.com/naoki51931/zero-agent/actions/runs/49261204110)、API 35 確認中 [49261204069](https://github.com/naoki51931/zero-agent/actions/runs/49261204069) | 未検証 | CI合格 | 実Xで検索と投稿収集のE2Eが必要 |
+| X10 | スクリーンショット取得とテキスト投稿収集を分離する。 | 高 | ChromeAssistService.kt | 撮影不可（API 26–29）または撮影失敗 | 5b422b6のソースで、撮影成功に検証済み・候補テキストの収集が依存すると確認 | テキスト収集を撮影結果から分離 | 1cac02f | [#107](https://github.com/naoki51931/zero-agent/pull/107) | JVM・APK合格 [49261204110](https://github.com/naoki51931/zero-agent/actions/runs/49261204110)、API 35起動・既存計装合格 [49261204069](https://github.com/naoki51931/zero-agent/actions/runs/49261204069) | 未検証 | CI合格 | 実Xで検索と投稿収集のE2Eが必要 |
 | X11 | 投稿と画像の関連付け精度を改善する。 | — | `ChromeAssistService.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | X12 | AI画像解析結果と実際の投稿情報の不一致を検出する。 | — | `ChromeAssistService.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | X13 | アクセス制限や認証要求を検出し、安全に停止・再開する。 | — | `ChromeAssistService.kt` | — | — | — | — | — | — | — | 未調査 | — |
@@ -110,8 +110,8 @@
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | D01 | 強制終了直前の設定消失を防止する。 | — | `LocalSettings.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | D02 | 複数設定値の更新時に発生する状態不整合を防止する。 | — | `LocalSettings.kt` | — | — | — | — | — | — | — | 未調査 | — |
-| D03 | JSONファイル破損時のデータ消失を防止する。 | 高 | CharacterDraftStore.kt | 破損したJSONが存在する状態で更新 | 5b422b6で読み込み例外が空配列となり更新で上書きしうる | 読込異常時の書込拒否・アトミックな置換 | f5d9fa7 | [#110](https://github.com/naoki51931/zero-agent/pull/110) | 最新SHAのCI確認待ち | 未検証 | 実装済み | 実機・強制終了時の検証 |
-| D04 | 同時書き込みによるデータ消失を防止する。 | 高 | CharacterDraftStore.kt | 同一保存先に複数インスタンスから書く | 5b422b6の排他制御はインスタンスごと | 同一プロセスに共有ロックを導入 | f5d9fa7 | [#110](https://github.com/naoki51931/zero-agent/pull/110) | 最新SHAのCI確認待ち | 未検証 | 実装済み | 別プロセス間の調査は未完了 |
+| D03 | JSONファイル破損時のデータ消失を防止する。 | 高 | CharacterDraftStore.kt | 破損したJSONが存在する状態で更新 | 5b422b6で読み込み例外が空配列となり更新で上書きしうる | 読込異常時の書込拒否・アトミックな置換 | 5aa49f7 | [#110](https://github.com/naoki51931/zero-agent/pull/110) | [対象JVM・APK合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801647)、[API 35起動・既存計装合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801632) | 未検証 | CI合格 | 実機・強制終了時の検証 |
+| D04 | 同時書き込みによるデータ消失を防止する。 | 高 | CharacterDraftStore.kt | 同一保存先に複数インスタンスから書く | 5b422b6の排他制御はインスタンスごと | 同一プロセスに共有ロックを導入 | 5aa49f7 | [#110](https://github.com/naoki51931/zero-agent/pull/110) | [対象JVM・APK合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801647)、[API 35起動・既存計装合格](https://github.com/naoki51931/zero-agent/actions/runs/49261801632) | 未検証 | CI合格 | 別プロセス間の調査は未完了 |
 | D05 | スクリーンショットの保存容量を管理する。 | — | `LocalSettings.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | D06 | 操作ログの保存期間と容量を管理する。 | — | `LocalSettings.kt` | — | — | — | — | — | — | — | 未調査 | — |
 | D07 | アプリ更新時の保存形式の互換性を確保する。 | — | `LocalSettings.kt` | — | — | — | — | — | — | — | 未調査 | — |
