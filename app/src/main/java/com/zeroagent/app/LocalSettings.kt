@@ -23,6 +23,10 @@ class LocalSettings(context: Context) {
         return edit.commit()
     }
 
+    internal fun saveModelSelection(provider: String, model: String) {
+        prefs.applyModelSelection(provider, model)
+    }
+
     fun put(name: String, value: String) {
         prefs.edit().putString(name, value).apply()
     }
