@@ -26,6 +26,7 @@ import org.json.JSONObject
 /** Human-reviewed SeaArt handoff; imported images stay in private app storage. */
 class CharacterDraftActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var detachScan: (() -> Unit)? = null
     private lateinit var body: LinearLayout
     private lateinit var store: CharacterDraftStore
     private var pendingId: String? = null
@@ -43,17 +44,68 @@ class CharacterDraftActivity : Activity() {
         setContentView(scroll)
         render()
     }
+    private lateinit var folderStatus: TextView
+
     override fun onResume() {
         super.onResume()
-        scope.launch {
-            val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
-            if (result.status == "imported") {
-                notify("SeaArt画像を投稿待ちへ自動登録: " + result.detail)
-                render()
+        // Returning from the picker (including cancellation) must never start an import.
+        val settings = LocalSettings(this)
+        val access = SeaArtFolder.access(this, settings.get(SeaArtFolder.KEY))
+        folderStatus.text = folderMessage(settings, access)
+        if (access != FolderAccess.READY && settings.get("seaartPendingState") in
+                setOf(SeaArtCopyGuard.REQUEST, SeaArtCopyGuard.PREPARED, SeaArtImportPolicy.READY)) {
+            SeaArtDownloadImporter.configure {
+                SeaArtDownloadImporter.pause(settings, access)
+                true
             }
+            render()
         }
     }
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+
+    private var selection: List<String>? = null
+
+    private fun folderContext(settings: LocalSettings) = listOf(
+        settings.get("seaartPendingState"), settings.get("seaartPendingId"),
+        settings.get("seaartPendingSince"), settings.get(SeaArtFolder.KEY),
+        settings.get("seaartCopyProof"), settings.get("seaartImportReservation"),
+        settings.get("seaartDownloadRequest"), SeaArtFolder.request { settings.get(it) }
+    )
+
+    private fun chooseFolder() {
+        val settings = LocalSettings(this)
+        val ready = SeaArtDownloadImporter.configure {
+            val state = settings.get("seaartPendingState")
+            val reservation = settings.get("seaartImportReservation")
+            val waiting = SeaArtImportPolicy.waiting(state, reservation)
+            if (waiting != null) {
+                if (!SeaArtFolder.matches(SeaArtFolder.request { settings.get(it) },
+                        settings.get(SeaArtImportPolicy.RECORD), reservation) ||
+                    !settings.putAllDurably("seaartPendingState" to waiting)) return@configure false
+            } else if (state.startsWith("awaiting_") || state.endsWith("_unknown") ||
+                state == SeaArtCopyGuard.VERIFYING || state == SeaArtImportPolicy.BLOCKED ||
+                reservation.isNotEmpty()) return@configure false
+            selection = folderContext(settings)
+            true
+        }
+        if (!ready) {
+            notify("処理中です。停止または取込終了後に再選択してください")
+            return
+        }
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(SeaArtFolder.RW or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }, 102)
+        } catch (_: android.content.ActivityNotFoundException) {
+            selection = null
+            notify("フォルダ選択を開けません。保存先は変更していません")
+        }
+    }
+
+    override fun onDestroy() {
+        detachScan?.invoke()
+        scope.cancel()
+        super.onDestroy()
+    }
     private fun label(value: String, size: Float = 15f) = TextView(this).apply {
         text = value; textSize = size; setTextColor(Color.BLACK); setPadding(8, 12, 8, 12)
     }
@@ -61,7 +113,16 @@ class CharacterDraftActivity : Activity() {
         text = value; setOnClickListener { action() }
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    private fun render() {
+    private fun copyUncertain(settings: LocalSettings) =
+        settings.get("seaartPendingState") in setOf(SeaArtCopyGuard.STARTED, SeaArtCopyGuard.INTERRUPTED) ||
+            settings.get("seaartImportReservation").isNotEmpty()
+
+    private fun folderMessage(settings: LocalSettings, access: FolderAccess) =
+        if (access != FolderAccess.READY && copyUncertain(settings))
+            "保存先の読み書き権限を確認できません。コピー結果は不明のままです"
+        else access.message
+
+    private fun render(manualStatus: String? = null) {
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
@@ -83,9 +144,35 @@ class CharacterDraftActivity : Activity() {
             LocalSettings(this).put("seaartActionLog", "")
             notify("操作ログをクリアしました")
         })
-        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
-        if (handoff.get("seaartPendingState") == "x_post_review_pending") {
+        val stage = handoff.get("seaartPendingState")
+        val proof = handoff.get("seaartCopyProof")
+        val uncertain = copyUncertain(handoff)
+        val status = when {
+            uncertain -> SeaArtCopyGuard.STARTED
+            stage == LOCAL_PENDING || stage == SeaArtImportPolicy.RESELECT_PROOF -> "permission_needed"
+            stage == SeaArtCopyGuard.VERIFYING -> stage
+            else -> manualStatus
+        }
+        if (manualStatus != null && status != null) notify(manualImportMessage(status))
+        body.addView(label("").apply { showSeaArtStatus(stage, status) })
+        when {
+            uncertain -> Unit
+            stage == SeaArtCopyGuard.PREPARED && proof.isNotBlank() -> {
+                body.addView(label(SeaArtCopyGuard.BEFORE))
+                body.addView(button("確認済みの端末画像だけを再照合してコピー復旧") {
+                    scope.launch {
+                        val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity, proof)
+                        notify(result.detail.ifBlank { "復旧対象が変わったため保留しました" })
+                        render()
+                    }
+                })
+            }
+            stage == "copy_stopped" -> body.addView(label("コピー開始前に中止しました"))
+            stage == SeaArtCopyGuard.LOCAL -> body.addView(label("端末への取り込み後、自動操作は停止中です"))
+            stage == SeaArtCopyGuard.PREPARED -> body.addView(label(SeaArtCopyGuard.CONFLICT))
+        }
+        if (stage == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
             body.addView(button("X投稿画面を開く（投稿前に確認）") {
                 val uris = handoff.get("seaartPostCopyUris").split("|")
@@ -119,27 +206,21 @@ class CharacterDraftActivity : Activity() {
             })
             body.addView(label("Xで投稿ボタンを押すまでは公開されません。画像が5枚以上ある場合は最初の4枚を共有します。"))
         }
-        body.addView(button("SeaArtダウンロード・投稿用コピー保存フォルダを選択") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            }, 102)
-        })
-        body.addView(button("SeaArtダウンロードを照合して自動取り込み") {
-            scope.launch {
-                val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
-                notify(when (result.status) {
-                    "imported" -> "投稿待ちに登録: " + result.detail
-                    "permission_needed" -> "ダウンロードフォルダの選択が必要です"
-                    "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
-                    "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
-                    "not_found" -> "条件に合うSeaArt画像がまだありません"
-                    else -> "照合結果: " + result.status
-                })
-                render()
-            }
-        })
+        folderStatus = label(folderMessage(handoff, SeaArtFolder.access(this, handoff.get(SeaArtFolder.KEY))))
+        body.addView(folderStatus)
+        when (stage) {
+            LOCAL_PENDING, SeaArtImportPolicy.RESELECT_PROOF ->
+                body.addView(label("元の保存先を再選択してください。選択だけではコピーしません"))
+            SeaArtImportPolicy.READY -> body.addView(label("下の照合ボタンで1枚だけ取り込みます"))
+        }
+        body.addView(button("SeaArt保存先フォルダを選択・再設定") { chooseFolder() })
+        val request = handoff.get(SeaArtImportPolicy.RECORD)
+        detachScan?.invoke()
+        val scanButton = Button(this)
+        body.addView(scanButton)
+        detachScan = scanButton.bindManualScan(scope, manualScan, ::render) { started ->
+            SeaArtDownloadImporter.scan(this, manualRequest = request, onScanStart = started).status
+        }
         body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）") {
             val settings = LocalSettings(this)
             if (settings.get("apiKey").isBlank() || settings.get("model").isBlank()) {
@@ -188,20 +269,37 @@ class CharacterDraftActivity : Activity() {
                 val count = repeatInput.text.toString().toIntOrNull()
                 if (count == null || count !in 1..20) { notify("1〜20回を指定してください"); return@button }
                 val settings = LocalSettings(this)
-                settings.put("seaartPendingId", id)
-                settings.put("seaartPendingPrompt", row.optString("prompt"))
-                settings.put("seaartPendingModel", modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" })
-                settings.put("seaartPendingLora", loraInput.text.toString())
-                settings.put("seaartRepeatTotal", count.toString())
-                settings.put("seaartRepeatCompleted", "0")
-                settings.put("seaartImagesInRound", "0")
-                settings.put("seaartImportedNames", "")
-                settings.put("seaartPostCopyUris", "")
-                settings.put("seaartXHandoffReady", "")
-                settings.put("seaartLastError", "")
-                settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
-                settings.put("seaartPendingState", "awaiting_create")
-                settings.put("seaartPendingSince", System.currentTimeMillis().toString())
+                if (!SeaArtDownloadImporter.configure {
+                    val current = settings.get("seaartPendingState")
+                    if (current in setOf(SeaArtCopyGuard.REQUEST, LOCAL_PENDING, SeaArtImportPolicy.READY,
+                            SeaArtImportPolicy.BLOCKED, SeaArtCopyGuard.VERIFYING, SeaArtCopyGuard.PREPARED,
+                            SeaArtImportPolicy.RESELECT_PROOF) || current.endsWith("_unknown") ||
+                        settings.get("seaartImportReservation").isNotEmpty()) return@configure false
+                    val access = SeaArtFolder.access(this, settings.get(SeaArtFolder.KEY))
+                    if (access != FolderAccess.READY) {
+                        notify(access.message)
+                        return@configure false
+                    }
+                    settings.put("seaartCopyProof", "")
+                    settings.put("seaartPendingId", id)
+                    settings.put("seaartPendingPrompt", row.optString("prompt"))
+                    settings.put("seaartPendingModel", modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" })
+                    settings.put("seaartPendingLora", loraInput.text.toString())
+                    settings.put("seaartRepeatTotal", count.toString())
+                    settings.put("seaartRepeatCompleted", "0")
+                    settings.put("seaartImagesInRound", "0")
+                    settings.put("seaartImportedNames", "")
+                    settings.put("seaartPostCopyUris", "")
+                    settings.put("seaartXHandoffReady", "")
+                    settings.put("seaartLastError", "")
+                    settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
+                    settings.put("seaartPendingState", "awaiting_create")
+                    settings.put("seaartPendingSince", System.currentTimeMillis().toString())
+                    true
+                }) {
+                    notify("保存先または保留中の処理を確認してください。生成は開始しません")
+                    return@button
+                }
                 notify("SeaArtで創作→モデル→LoRA→生成を自動操作します。ログイン済みであることを確認してください")
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
@@ -212,7 +310,7 @@ class CharacterDraftActivity : Activity() {
                 }
             })
             body.addView(button("SeaArt自動操作を中止") {
-                LocalSettings(this).put("seaartPendingState", "")
+                SeaArtDownloadImporter.stop(LocalSettings(this))
                 notify("SeaArt操作を中止しました")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {
@@ -238,14 +336,39 @@ class CharacterDraftActivity : Activity() {
     @Deprecated("Legacy document picker callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 102 && resultCode == RESULT_OK) {
-            val tree = data?.data ?: return
-            try {
-                contentResolver.takePersistableUriPermission(tree,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                LocalSettings(this).put("seaartDownloadTree", tree.toString())
-                notify("投稿用コピーの保存先フォルダを設定しました（読み書き許可）")
-            } catch (e: Exception) { notify("フォルダ許可を保存できません: " + e.message) }
+        if (requestCode == 102) {
+            val original = selection
+            selection = null
+            val tree = data?.data
+            if (resultCode != RESULT_OK || data == null || tree == null || original == null) {
+                notify("フォルダの再設定を中止しました。保存先は変更していません")
+                render()
+                return
+            }
+            val settings = LocalSettings(this)
+            val saved = SeaArtDownloadImporter.configure {
+                if (original != folderContext(settings) || !DocumentsContract.isTreeUri(tree)) return@configure false
+                val previous = settings.get(SeaArtFolder.KEY)
+                val stage = settings.get("seaartPendingState")
+                val pending = stage == LOCAL_PENDING || stage == SeaArtImportPolicy.RESELECT_PROOF
+                val required = previous.takeIf { pending }
+                val next = if (pending) SeaArtImportPolicy.selected(stage, settings.get("seaartCopyProof"),
+                    settings.get("seaartImportReservation")) ?: return@configure false else stage
+                SeaArtFolder.select(tree.toString(), data.flags, required,
+                    take = { contentResolver.takePersistableUriPermission(tree, SeaArtFolder.RW) },
+                    verify = { SeaArtFolder.access(this, tree.toString()) },
+                    save = {
+                        if (settings.putAllDurably(SeaArtFolder.KEY to tree.toString(),
+                                "seaartPendingState" to next)) true
+                        else {
+                            settings.putAllDurably(SeaArtFolder.KEY to previous, "seaartPendingState" to stage)
+                            false
+                        }
+                    })
+            }
+            notify(if (saved) "保存先の読み書き権限を確認しました"
+                else "設定できません。保留中は元のフォルダを選び、読み書きを許可してください")
+            render()
             return
         }
         if (requestCode != 101 || resultCode != RESULT_OK) return
@@ -258,5 +381,39 @@ class CharacterDraftActivity : Activity() {
                 render()
             }
         } catch (e: Exception) { notify("画像保存失敗: " + e.message.orEmpty().take(100)) }
+    }
+}
+
+internal fun TextView.showSeaArtStatus(state: String, manualStatus: String?) {
+    text = if (manualStatus != null) "SeaArt操作状態: " + manualImportHandoff(manualStatus)
+    else "SeaArt操作状態: $state。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"
+}
+
+private val manualScan = ManualScanProgress()
+
+internal fun Button.bindManualScan(
+    scope: CoroutineScope,
+    progress: ManualScanProgress,
+    finished: (String?) -> Unit,
+    scan: suspend (() -> Unit) -> String
+): () -> Unit {
+    var busy = false
+    val unsubscribe = progress.observe { phase, status ->
+        val wasBusy = busy
+        busy = phase != ManualScanProgress.Phase.IDLE
+        isEnabled = !busy
+        text = when (phase) {
+            ManualScanProgress.Phase.IDLE -> "SeaArtダウンロードを照合して自動取り込み"
+            ManualScanProgress.Phase.WAITING -> "照合の開始待ち"
+            ManualScanProgress.Phase.SCANNING -> "画像を照合中"
+        }
+        if (wasBusy && !busy) finished(status)
+    }
+    setOnClickListener {
+        if (isEnabled) scope.launch(Dispatchers.Main.immediate) { progress.run(scan) }
+    }
+    return {
+        setOnClickListener(null)
+        unsubscribe()
     }
 }
