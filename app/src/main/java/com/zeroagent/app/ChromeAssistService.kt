@@ -8,6 +8,7 @@ import android.os.Environment
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import java.io.File
@@ -250,17 +251,36 @@ class ChromeAssistService : AccessibilityService() {
 
     private data class XCaptureEvidence(val uri: String, val imageAnchors: List<XImageAssociationGuard.Anchor>)
 
+    // A display can rotate and return to identical bounds during one asynchronous capture.
+    private val imageDisplayListener = ImageDisplayListener()
+
+    internal class ImageDisplayListener : DisplayManager.DisplayListener {
+        var generation = 0L
+        override fun onDisplayChanged(id: Int) {
+            if (id == android.view.Display.DEFAULT_DISPLAY) generation++
+        }
+        override fun onDisplayAdded(id: Int) = onDisplayChanged(id)
+        override fun onDisplayRemoved(id: Int) = onDisplayChanged(id)
+    }
+
     private fun xImageFrame(query: String): XImageAssociationGuard.Frame? {
         if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
         val root = rootInActiveWindow ?: return null
         return try {
             if (root.packageName?.toString() != "com.twitter.android") return null
             val bounds = Rect().also(root::getBoundsInScreen)
-            val rotation = (getSystemService(WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: return null
+            val display = getSystemService(DisplayManager::class.java)
+                ?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return null
+            val size = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+            val rotation = display.rotation
+            if (!display.isValid) return null
             val anchors = XAccessibilityCollector.collectImageAnchors(root) ?: return null
             XImageAssociationGuard.Frame(
                 root.windowId, rotation,
-                XImageAssociationGuard.Box(bounds.left, bounds.top, bounds.right, bounds.bottom), anchors
+                XImageAssociationGuard.Box(bounds.left, bounds.top, bounds.right, bounds.bottom), anchors,
+                size.x, size.y, imageDisplayListener.generation
             )
         } finally { root.recycle() }
     }
@@ -596,6 +616,8 @@ class ChromeAssistService : AccessibilityService() {
     private val protectedWords = Regex("login|sign.in|password|checkout|purchase|payment|delete|send|publish|submit|consent|captcha|ログイン|認証|購入|支払|削除|送信|投稿|同意|パスワード", RegexOption.IGNORE_CASE)
 
     override fun onServiceConnected() {
+        getSystemService(DisplayManager::class.java)
+            ?.registerDisplayListener(imageDisplayListener, Handler(Looper.getMainLooper()))
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         wm = manager
         val layout = LinearLayout(this).apply {
@@ -811,6 +833,8 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) imageDisplayListener.generation++
         if (event == null) return
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
@@ -1324,6 +1348,7 @@ class ChromeAssistService : AccessibilityService() {
 
     override fun onInterrupt() {}
     override fun onDestroy() {
+        getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(imageDisplayListener)
         autoRunning = false
         runToken++
         panel?.let { wm?.removeView(it) }

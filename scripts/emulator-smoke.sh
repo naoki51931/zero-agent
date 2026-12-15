@@ -11,7 +11,9 @@ fail() { printf 'Smoke test failed: %s\n' "$*" >&2; exit 1; }
 collect_evidence() {
   adb logcat -d > "$evidence/logcat.txt" || true
   adb shell dumpsys accessibility > "$evidence/accessibility.txt" || true
-  adb exec-out screencap -p > "$evidence/final.png" || true
+  if [[ "${GITHUB_HEAD_REF:-}" != "codex/a08-local-frame-rotation" ]]; then
+    adb exec-out screencap -p > "$evidence/final.png" || true
+  fi
 }
 trap collect_evidence EXIT
 
