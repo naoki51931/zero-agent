@@ -83,6 +83,7 @@ class ChromeAssistService : AccessibilityService() {
 
     private var xResearchActive = false
     private var xResearchToken = 0
+    private var xWindowGeneration = 0L
     private var activeXLog: XResearchLog? = null
     private var showXResearchPanel: (() -> Unit)? = null
     private var minimizeForResearch: (() -> Unit)? = null
@@ -308,7 +309,15 @@ class ChromeAssistService : AccessibilityService() {
             val uri = pending ?: return ScreenshotLimit.FAILED
             if (!current()) return ScreenshotLimit.STALE
             val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-            if (contentResolver.update(uri, values, null, null) != 1) return ScreenshotLimit.FAILED
+            try {
+                if (contentResolver.update(uri, values, null, null) != 1) return ScreenshotLimit.FAILED
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (_: SecurityException) {
+                return ScreenshotLimit.DENIED
+            } catch (_: Exception) {
+                return ScreenshotLimit.FAILED
+            }
             pending = null
             return null
         } catch (e: java.util.concurrent.CancellationException) {
@@ -445,9 +454,17 @@ class ChromeAssistService : AccessibilityService() {
                     XResultRecovery.Outcome.RESULTS -> Unit
                 }
                 log.record("search_results_verified", "index=$queryIndex")
+                val generation = xWindowGeneration
+                var previous: XPage? = null
                 for (page in 1..5) {
-                    val snapshot = xPage(query, token) ?: return@launch
-                    val current = { xPage(query, token) == snapshot }
+                    val snapshot = if (generation == xWindowGeneration) xPage(query, token) else null
+                    if (snapshot == null || snapshot == previous) {
+                        log.record("research_stopped", "stale_page=$page")
+                        if (xResearchActive && token == xResearchToken) message?.text = ScreenshotLimit.STALE.label
+                        return@launch
+                    }
+                    previous = snapshot
+                    val current = { generation == xWindowGeneration && xPage(query, token) == snapshot }
                     val limit = collectXPage(snapshot, current) { count ->
                         verifiedCount += count
                         log.record("identified_records", "page=$page; added=$count")
@@ -469,7 +486,7 @@ class ChromeAssistService : AccessibilityService() {
                             incomplete = true
                             log.record("research_stopped", "scroll_unavailable; page=" + page)
                             message?.text = "スクロールできず停止（画面 " + page + "/5）。ログ: " + log.location()
-                            break
+                            return@launch
                         }
                         delay(1600)
                     }
@@ -717,6 +734,9 @@ class ChromeAssistService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (xResearchActive && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            xWindowGeneration++
+        }
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {

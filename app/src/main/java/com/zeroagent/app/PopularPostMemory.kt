@@ -39,16 +39,30 @@ class PopularPostMemory(context: Context) {
     @Synchronized
     internal fun saveVerified(records: List<XPostRecordEvidence.Record>): VerifiedWrite {
         if (records.isEmpty()) return VerifiedWrite()
-        val existing = read(strict = true).associateBy { it.id }.toMutableMap()
-        var added = 0
+        // Keep existing JSON objects intact, including fields this version does not know.
+        val previous = if (file.exists()) JSONArray(file.readText()) else JSONArray()
+        val ids = mutableSetOf<String>()
+        for (i in 0 until previous.length()) {
+            val row = previous.getJSONObject(i)
+            val id = row.getString("id")
+            check(isPublicStatusUrl(row.getString("url"), id) && ids.add(id))
+        }
+        val next = JSONArray()
         val now = System.currentTimeMillis()
         for (row in XPostRecordEvidence.deduplicate(records)) {
-            if (existing.size >= maxPosts) break
-            if (row.status.id in existing) continue
-            existing[row.status.id] = Post(row.status.id, row.status.url, row.status.author, row.content, row.likes, now)
-            added++
+            if (ids.size >= maxPosts) break
+            if (!ids.add(row.status.id)) continue
+            next.put(Post(row.status.id, row.status.url, row.status.author, row.content, row.likes, now).json())
         }
-        if (added > 0) persist(existing.values.sortedByDescending { it.collectedAt }, atomicOnly = true)
+        val added = next.length()
+        if (added > 0) {
+            for (i in 0 until previous.length()) next.put(previous.getJSONObject(i))
+            val temp = File.createTempFile("verified-", ".tmp", file.parentFile)
+            try {
+                temp.writeText(next.toString())
+                check(temp.renameTo(file))
+            } finally { temp.delete() }
+        }
         return VerifiedWrite(added)
     }
 
@@ -76,8 +90,8 @@ class PopularPostMemory(context: Context) {
             uri.pathSegments.last() == id
     } catch (_: Exception) { false }
 
-    private fun read(strict: Boolean = false): List<Post> = try {
-        val arr = if (!file.exists()) JSONArray() else JSONArray(file.readText())
+    private fun read(): List<Post> = try {
+        val arr = JSONArray(file.readText())
         (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id")
@@ -85,25 +99,19 @@ class PopularPostMemory(context: Context) {
             if (!isPublicStatusUrl(url, id)) return@mapNotNull null
             Post(id, url, o.optString("author"), o.optString("text"),
                 o.optLong("likes").coerceAtLeast(0), o.optLong("collectedAt"))
-        }.also { rows ->
-            if (strict) check(rows.distinctBy { it.id }.size == arr.length())
         }
-    } catch (e: Exception) {
-        if (strict) throw e
-        emptyList()
-    }
+    } catch (_: Exception) { emptyList() }
 
-    private fun persist(posts: List<Post>, atomicOnly: Boolean = false) {
+    private fun Post.json() = JSONObject().put("id", id).put("url", url)
+        .put("author", author).put("text", text)
+        .put("likes", likes).put("collectedAt", collectedAt)
+
+    private fun persist(posts: List<Post>) {
         val arr = JSONArray()
-        posts.forEach { p ->
-            arr.put(JSONObject().put("id", p.id).put("url", p.url)
-                .put("author", p.author).put("text", p.text)
-                .put("likes", p.likes).put("collectedAt", p.collectedAt))
-        }
+        posts.forEach { arr.put(it.json()) }
         val temp = File(file.parentFile, file.name + ".tmp")
         temp.writeText(arr.toString())
         if (!temp.renameTo(file)) {
-            check(!atomicOnly)
             file.writeText(arr.toString())
             temp.delete()
         }
