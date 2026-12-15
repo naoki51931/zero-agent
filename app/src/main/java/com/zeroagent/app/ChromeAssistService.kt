@@ -1059,8 +1059,7 @@ class ChromeAssistService : AccessibilityService() {
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
                             val changed = succeeded && screenChanged(before)
-                            if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
-                            rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
+                            rememberOutcome(goal, learningLabel, action.type, operationDiagnostic(succeeded, changed))
                             stepsRemaining--
                             val canContinue = stepsRemaining > 0 &&
                                 autoRunning && token == runToken &&
@@ -1153,13 +1152,6 @@ class ChromeAssistService : AccessibilityService() {
         return matched.takeLast(2).joinToString("; ").take(3500)
     }
 
-    private fun learnClick(goal: String, label: String, changed: Boolean) {
-        if (goal.isBlank() || label.isBlank() || protectedWords.containsMatchIn(label)) return
-        val prefs = getSharedPreferences("browser_click_learning", MODE_PRIVATE)
-        val key = (goal.trim().lowercase() + "|" + label.trim().lowercase()).take(180)
-        val old = prefs.getInt(key, 0)
-        prefs.edit().putInt(key, (old + if (changed) 1 else -1).coerceIn(-5, 10)).apply()
-    }
 
     // Bounded device-local experience memory. Never persist entered values or full URLs.
     private fun rememberOutcome(goal: String, label: String, type: String, outcome: String) {
@@ -1312,9 +1304,8 @@ class ChromeAssistService : AccessibilityService() {
             root?.recycle()
             if (success && !automatic) scope.launch {
                 val changed = screenChanged(before)
-                if (action.type == "click") learnClick(learningGoal, learningLabel, changed)
-                rememberOutcome(learningGoal, learningLabel, action.type, if (changed) "screen_changed" else "no_change")
-                message?.text = if (changed) "画面変化を確認し、操作結果を学習しました" else "画面変化を確認できず、失敗候補として記録しました"
+                rememberOutcome(learningGoal, learningLabel, action.type, operationDiagnostic(success, changed))
+                message?.text = if (changed) "画面変化を確認しました。目標達成は未確認です" else "画面変化を確認できませんでした"
             }
             return success
         } else message?.text = "画面が変わりました。再解析してください"
