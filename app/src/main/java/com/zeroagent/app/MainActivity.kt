@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.zeroagent.app.openrouter.SelectionNotice
+import com.zeroagent.app.openrouter.checkSelection
 import com.zeroagent.app.openrouter.OpenRouterClient
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
@@ -44,6 +46,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var models by remember { mutableStateOf<List<OpenRouterModel>>(emptyList()) }
     var model by remember { mutableStateOf(settings.get("model", "")) }
     var modelMenu by remember { mutableStateOf(false) }
+    var notice by remember(model) { mutableStateOf<SelectionNotice?>(null) }
     var modelLoadMessage by remember { mutableStateOf("モデル一覧を読み込んでいます…") }
     var reasoning by remember { mutableStateOf(settings.get("reasoning", "high")) }
     var reasoningMenu by remember { mutableStateOf(false) }
@@ -213,16 +216,20 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
 
-    suspend fun loadModels() {
+    suspend fun loadModels(manualRefresh: Boolean = false) {
+        val selected = model
+        if (manualRefresh) notice = null
         status = "MODELS LOADING"
         modelLoadMessage = "OpenRouterからモデル一覧を取得中…"
         try {
-            val loaded = openRouter.fetchModels(apiKey)
+            val loaded = openRouter.fetchModels(apiKey, manualRefresh)
+            if (manualRefresh) notice = checkSelection(selected, loaded)
             models = loaded
             modelLoadMessage = "${loaded.size}件のモデルを取得しました"
             status = "READY"
         } catch (e: Exception) {
-            modelLoadMessage = e.message ?: "モデル取得エラー"
+            if (manualRefresh) notice = checkSelection(selected, null)
+            modelLoadMessage = if (manualRefresh) "モデル一覧を更新できませんでした" else e.message ?: "モデル取得エラー"
             status = "FAILED"
         }
     }
@@ -307,10 +314,13 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 HorizontalDivider()
                 Text("OpenRouter AI", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
+                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels(manualRefresh = true) } }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (status == "MODELS LOADING") "取得中…" else "最新モデル一覧を再取得")
                 }
                 Text(modelLoadMessage, style = MaterialTheme.typography.bodySmall)
+                notice?.takeIf { it.id == model }?.let {
+                    Text(it.message, style = MaterialTheme.typography.bodySmall)
+                }
 
                 ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
                     OutlinedTextField(value = provider, onValueChange = {}, readOnly = true, label = { Text("AI系統") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())

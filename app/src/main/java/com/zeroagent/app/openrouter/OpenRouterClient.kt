@@ -14,7 +14,7 @@ data class OpenRouterModel(val id: String, val name: String)
 class OpenRouterClient {
     private val client = OkHttpClient()
 
-    suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
+    suspend fun fetchModels(apiKey: String = "", manualRefresh: Boolean = false): List<OpenRouterModel> = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
             .url("https://openrouter.ai/api/v1/models")
             .header("Accept", "application/json")
@@ -23,15 +23,8 @@ class OpenRouterClient {
         client.newCall(builder.build()).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) error("モデル一覧取得失敗 HTTP ${response.code}: $text")
-            val root = JSONObject(text)
-            val data = root.optJSONArray("data") ?: error("OpenRouterのモデル一覧レスポンスを解析できませんでした")
-            buildList {
-                for (i in 0 until data.length()) {
-                    val item = data.optJSONObject(i) ?: continue
-                    val id = item.optString("id").trim()
-                    if (id.isNotBlank()) add(OpenRouterModel(id, item.optString("name", id)))
-                }
-            }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+            if (manualRefresh) require(response.code != 206)
+            parseModels(text, manualRefresh)
         }
     }
 
