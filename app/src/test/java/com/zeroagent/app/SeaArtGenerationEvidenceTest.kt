@@ -57,4 +57,13 @@ class SeaArtGenerationEvidenceTest {
         assertNull(SeaArtGenerationEvidence.asset("https://seaart.ai.example.org/jobs/ab123456.png"))
         assertNull(SeaArtGenerationEvidence.asset("https://img.seaart.ai/jobs/unknown"))
     }
+
+    @Test fun laterTimestampCannotReplaceAnExactDownloadName() {
+        fun matches(name: String, modified: Long) =
+            SeaArtGenerationEvidence.matchesDownload("image.png", name, 200L, modified)
+        for (time in listOf(0L, 199L, 200L)) assertEquals(false, matches("image.png", time))
+        for (name in listOf("image (1).png", "image（1）.png", "other.png"))
+            assertEquals(false, matches(name, 201L))
+        assertEquals(true, matches("image.png", 201L))
+    }
 }
