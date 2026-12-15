@@ -254,6 +254,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
         if (browserOpen && guideSteps.isNotEmpty()) {
             GuidedBrowser(guideSteps, apiKey, model, objective) { browserOpen = false }
         } else Scaffold { padding ->
+            val initialPlan = remember { InitialPlanState() }
             Column(Modifier.padding(padding).padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("ZERO AGENT", style = MaterialTheme.typography.headlineLarge)
                 Text("調査キーワードDB バックアップ", style = MaterialTheme.typography.titleMedium)
@@ -291,7 +292,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 if (visionReviewStatus.isNotBlank()) Text(visionReviewStatus)
 
                 Button(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Chrome AI操作を有効化（ユーザー補助設定）") }
-                Text("Creator Agent: $status")
+                Text("Creator Agent: ${if (initialPlan.waiting) "PLANNING" else status}")
                 Text("操作モード: $mode")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { mode = "AGENT" }) { Text("AI") }
@@ -332,9 +333,19 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 }
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
-                Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
-                }) { Text("企画生成・拡散案を作る") }
+                InitialPlanButton(
+                    initialPlan,
+                    enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank()
+                ) {
+                    status = openRouter.requestInitialPlan(apiKey, model, objective, reasoning) { plan ->
+                        result = plan
+                        planTitle = titleFromPlan(plan, objective)
+                        guideSteps = stepsFromPlan(plan)
+                        planExpanded = true
+                        guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                        browserOpen = true
+                    }
+                }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
@@ -374,7 +385,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            enabled = followupAnswer.isNotBlank() && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
+                            enabled = !initialPlan.waiting && followupAnswer.isNotBlank() && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
                             onClick = {
                                 val answer = followupAnswer.trim()
                                 val previousPlan = result.take(6000)
