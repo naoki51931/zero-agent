@@ -87,6 +87,7 @@ class ChromeAssistService : AccessibilityService() {
     private val researchEvidenceStore by lazy { ResearchEvidenceStore(this) }
     private var xResearchActive = false
     private var xResearchToken = 0
+    private var xWindowGeneration = 0L
     private var activeXLog: XResearchLog? = null
     private var showXResearchPanel: (() -> Unit)? = null
     private var minimizeForResearch: (() -> Unit)? = null
@@ -234,12 +235,24 @@ class ChromeAssistService : AccessibilityService() {
 
     private val xVerifiedMemory by lazy { PopularPostMemory(this) }
 
-    private fun xCollectVerified(query: String): PopularPostMemory.VerifiedWrite {
-        if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return PopularPostMemory.VerifiedWrite()
-        val root = rootInActiveWindow ?: return PopularPostMemory.VerifiedWrite()
-        val collected = try { XAccessibilityCollector.collectVerified(root) } finally { root.recycle() }
-        if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return PopularPostMemory.VerifiedWrite()
-        return xVerifiedMemory.saveVerified(collected)
+    private data class XPage(
+        val window: Int,
+        val nodes: List<XSearchEvidence.Node>,
+        val records: List<XPostRecordEvidence.Record>
+    )
+
+    private fun xPage(query: String, token: Int): XPage? {
+        if (!xResearchActive || token != xResearchToken) return null
+        return withXSearchNodes { items, nodes ->
+            if (XSearchEvidence.destination(nodes, query) != XSearchEvidence.Destination.RESULTS)
+                return@withXSearchNodes null
+            val root = rootInActiveWindow ?: return@withXSearchNodes null
+            try {
+                if (root.packageName?.toString() != "com.twitter.android" ||
+                    items.any { it.windowId != root.windowId }) return@withXSearchNodes null
+                XPage(root.windowId, nodes, XAccessibilityCollector.collectVerified(root))
+            } finally { root.recycle() }
+        }
     }
 
     private fun xCollect(term: String): Int {
@@ -265,61 +278,101 @@ class ChromeAssistService : AccessibilityService() {
         } finally { root.recycle() }
     }
 
-    /** Screenshot evidence is a page capture, not proof of a particular post. */
-    private suspend fun captureResearchEvidence(query: String, token: Int): XCaptureEvidence? {
-        if (Build.VERSION.SDK_INT < 30) return null
+    // Keep the new page image pending until the timeout and freshness checks have passed.
+    @android.annotation.TargetApi(30)
+    private suspend fun captureResearchEvidence(
+        query: String, current: () -> Boolean, pending: (Uri) -> Unit,
+        captured: (XCaptureEvidence) -> Unit
+    ): ScreenshotLimit? = suspendCancellableCoroutine { continuation ->
         val beforeFrame = xImageFrame(query)
-        return suspendCancellableCoroutine { continuation ->
-            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
-                object : AccessibilityService.TakeScreenshotCallback {
-                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                        try {
-                            val buffer = result.hardwareBuffer
+        if (!current()) {
+            continuation.resume(ScreenshotLimit.STALE)
+            return@suspendCancellableCoroutine
+        }
+        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    val limit = try {
+                        result.hardwareBuffer.use { buffer ->
+                            if (!continuation.isActive) return
+                            if (!current()) return@use ScreenshotLimit.STALE
+                            val hardware = checkNotNull(Bitmap.wrapHardwareBuffer(buffer, result.colorSpace))
+                            val bitmap = try { checkNotNull(hardware.copy(Bitmap.Config.ARGB_8888, false)) }
+                                finally { hardware.recycle() }
                             try {
-                                if (!continuation.isActive || !xResearchActive || token != xResearchToken ||
-                                    xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
-                                    if (continuation.isActive) continuation.resume(null)
-                                    return
+                                val values = ContentValues().apply {
+                                    put(MediaStore.Downloads.DISPLAY_NAME, "zero_agent_x_" + System.currentTimeMillis() + ".png")
+                                    put(MediaStore.Downloads.MIME_TYPE, "image/png")
+                                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ZeroAgent")
+                                    put(MediaStore.Downloads.IS_PENDING, 1)
                                 }
-                                val hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
-                                    ?: error("Cannot decode screenshot")
-                                val bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false)
-                                try {
-                                    val values = ContentValues().apply {
-                                        put(MediaStore.Downloads.DISPLAY_NAME, "zero_agent_x_" + System.currentTimeMillis() + ".png")
-                                        put(MediaStore.Downloads.MIME_TYPE, "image/png")
-                                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ZeroAgent")
-                                        put(MediaStore.Downloads.IS_PENDING, 1)
-                                    }
-                                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                                        ?: error("Cannot create screenshot")
-                                    try {
-                                        contentResolver.openOutputStream(uri)?.use { stream ->
-                                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
-                                        } ?: error("Cannot write screenshot")
-                                        contentResolver.update(uri, ContentValues().apply {
-                                            put(MediaStore.Downloads.IS_PENDING, 0)
-                                        }, null, null)
-                                        if (continuation.isActive) {
-                                            val anchors = XImageAssociationGuard.associate(
-                                                beforeFrame, xImageFrame(query), bitmap.width, bitmap.height
-                                            )
-                                            continuation.resume(XCaptureEvidence(uri.toString(), anchors))
-                                        }
-                                    } catch (e: Exception) {
-                                        contentResolver.delete(uri, null, null)
-                                        throw e
-                                    }
-                                } finally { bitmap.recycle() }
-                            } finally { buffer.close() }
-                        } catch (_: Exception) {
-                            if (continuation.isActive) continuation.resume(null)
+                                val uri = checkNotNull(contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+                                pending(uri)
+                                checkNotNull(contentResolver.openOutputStream(uri)).use {
+                                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                                }
+                                if (!continuation.isActive || !current()) return@use ScreenshotLimit.STALE
+                                val afterFrame = xImageFrame(query)
+                                if (beforeFrame != afterFrame) return@use ScreenshotLimit.STALE
+                                val anchors = XImageAssociationGuard.associate(
+                                    beforeFrame, afterFrame, bitmap.width, bitmap.height
+                                )
+                                captured(XCaptureEvidence(uri.toString(), anchors))
+                                null
+                            } finally { bitmap.recycle() }
                         }
+                    } catch (e: java.util.concurrent.CancellationException) {
+                        continuation.cancel(e)
+                        return
+                    } catch (_: SecurityException) {
+                        ScreenshotLimit.DENIED
+                    } catch (_: Exception) {
+                        ScreenshotLimit.FAILED
                     }
-                    override fun onFailure(errorCode: Int) {
-                        if (continuation.isActive) continuation.resume(null)
-                    }
-                })
+                    if (continuation.isActive) continuation.resume(limit)
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    if (continuation.isActive) continuation.resume(ScreenshotLimit.forCallback(errorCode))
+                }
+            })
+    }
+
+    private suspend fun collectXPage(
+        query: String, page: XPage, current: () -> Boolean,
+        saved: (PopularPostMemory.VerifiedWrite) -> Unit, captured: (XCaptureEvidence) -> Unit
+    ): ScreenshotLimit? {
+        var pending: android.net.Uri? = null
+        try {
+            XSearchPageEvidence.collect(
+                sdk = Build.VERSION.SDK_INT,
+                current = current,
+                saveVerified = {
+                    saved(xVerifiedMemory.saveVerified(page.records))
+                },
+                capture = { captureResearchEvidence(query, current, { pending = it }, captured) }
+            )?.let { return it }
+            val uri = pending ?: return ScreenshotLimit.FAILED
+            if (!current()) return ScreenshotLimit.STALE
+            val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            try {
+                if (contentResolver.update(uri, values, null, null) != 1) return ScreenshotLimit.FAILED
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (_: SecurityException) {
+                return ScreenshotLimit.DENIED
+            } catch (_: Exception) {
+                return ScreenshotLimit.FAILED
+            }
+            if (!current()) return ScreenshotLimit.STALE
+            pending = null
+            return null
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (_: SecurityException) {
+            return ScreenshotLimit.DENIED
+        } finally {
+            pending?.let { runCatching { contentResolver.delete(it, null, null) } }
         }
     }
 
@@ -397,6 +450,7 @@ class ChromeAssistService : AccessibilityService() {
             try {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
+                var verifiedCount = 0
                 var incomplete = false
                 for ((queryIndex, query) in terms.withIndex()) {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
@@ -470,101 +524,121 @@ class ChromeAssistService : AccessibilityService() {
                     XResultRecovery.Outcome.RESULTS -> Unit
                 }
                 log.record("search_results_verified", "index=$queryIndex")
+                val generation = xWindowGeneration
+                var previous: XPage? = null
                 for (page in 1..5) {
-                    if (!xResearchActive || token != xResearchToken) break
-                    if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
-                        incomplete = true
-                        log.record("research_stopped", "result_surface_changed; page=$page")
-                        break
+                    val snapshot = if (generation == xWindowGeneration) xPage(query, token) else null
+                    if (snapshot == null || snapshot == previous) {
+                        log.record("research_stopped", "stale_page=$page")
+                        if (xResearchActive && token == xResearchToken) message?.text = ScreenshotLimit.STALE.label
+                        return@launch
                     }
+                    previous = snapshot
+                    val current = { generation == xWindowGeneration && xPage(query, token) == snapshot }
                     val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
-                    // A text-only gate misses image posts and cards with split accessibility labels.
-                    val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
-                    val screenshot = capture?.uri
-                    log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
-                    if (screenshot != null) capturedScreens++
-                    else {
-                        incomplete = true
-                        log.record("capture_unavailable", "page=" + page + "; screenshot failed or timed out")
-                    }
-                    if (!xResearchActive || token != xResearchToken ||
-                        xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
-                        // Drop only the screenshot created by this interrupted collection.
-                        if (screenshot != null) runCatching { contentResolver.delete(android.net.Uri.parse(screenshot), null, null) }
-                        incomplete = true
-                        log.record("research_stopped", "result_surface_changed_after_capture; page=$page")
-                        break
-                    }
-                    val saved = if (screenshot != null) xCollect(query) else 0
-                    if (screenshot != null) {
-                        val linkedRegions = capture?.imageAnchors?.takeIf { it.isNotEmpty() }
+                    var capture: XCaptureEvidence? = null
+                    val limit = collectXPage(query, snapshot, current, saved = { identified ->
+                        verifiedCount += identified.added
+                        log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
+                    }, captured = { capture = it })
+                    var saved = 0
+                    var recorded = 0
+                    val enabled = { LocalSettings(this@ChromeAssistService).get("autoVisionReview") == "true" }
+                    val stop = XSearchPageEvidence.finish(limit, capture, current, enabled, record = { image ->
+                        val screenshot = image.uri
+                        saved = xCollect(query)
+                        val linkedRegions = image.imageAnchors.takeIf { it.isNotEmpty() }
                             ?.let { anchors -> runCatching {
                                 XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
-                            }.getOrDefault(0) } ?: 0
+                            }.getOrElse {
+                                if (it is SecurityException || it is java.util.concurrent.CancellationException) throw it
+                                0
+                            } } ?: 0
                         log.record("local_image_regions", "page=$page; linked=$linkedRegions")
-                        val identified = xCollectVerified(query)
-                        log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
                         val candidateLabels = xEvidenceLabels(query)
-                        val recorded = researchEvidenceStore.saveCaptured(query, screenshot, candidateLabels)
+                        if (!current()) return@launch
+                        recorded = researchEvidenceStore.saveCaptured(query, screenshot, candidateLabels)
                         log?.record("candidates", "page=" + page + "; count=" + recorded)
-                        if (LocalSettings(this@ChromeAssistService).get("autoVisionReview") == "true") {
-                            val settings = LocalSettings(this@ChromeAssistService)
-                            val key = settings.get("apiKey")
-                            val model = settings.get("model")
-                            val goal = objectiveInput?.text?.toString().orEmpty()
-                                .ifBlank { settings.get("objective") }
-                            try {
-                                if (key.isBlank() || model.isBlank()) {
-                                    researchEvidenceStore.saveScreenReview(screenshot, "screen_error",
-                                        "OpenRouter model or API key is not configured")
-                                } else {
-                                    message?.text = "X画像のAI関連性を判定中: $query"
-                                    val (verdict, reason) = ResearchVisionReviewer(this@ChromeAssistService)
-                                        .reviewVerdict(key, model, goal, query, screenshot)
-                                    researchEvidenceStore.saveScreenReview(screenshot, verdict, reason)
-                                    log?.record("vision_result", verdict)
-                                    // Same explicit opt-in setting governs cloud image extraction.
-                                    try {
-                                        val likes = withTimeoutOrNull(25000L) {
-                                            ResearchVisionReviewer(this@ChromeAssistService)
-                                                .extractLikes(key, model, query, screenshot)
-                                        }
-                                        if (likes == null) {
-                                            log?.record("image_likes_timeout", "page=" + page)
-                                        } else {
-                                            val added = researchEvidenceStore.saveImageLikes(query, screenshot, likes)
-                                            log?.record("image_likes_saved", "page=" + page + "; count=" + added)
-                                        }
-                                    } catch (e: Exception) {
-                                        log?.record("image_likes_error", e.javaClass.simpleName)
-                                    }
-                                    message?.text = "X画像AI判定: $verdict（投稿単位の検証は未完了）"
-                                }
-                            } catch (e: Exception) {
-                                log?.record("vision_error", e.javaClass.simpleName)
+                    }, review = { image ->
+                        val screenshot = image.uri
+                        val settings = LocalSettings(this@ChromeAssistService)
+                        val key = settings.get("apiKey")
+                        val model = settings.get("model")
+                        val goal = objectiveInput?.text?.toString().orEmpty()
+                            .ifBlank { settings.get("objective") }
+                        try {
+                            if (key.isBlank() || model.isBlank()) {
                                 researchEvidenceStore.saveScreenReview(screenshot, "screen_error",
-                                    e.message.orEmpty().take(200))
-                                message?.text = "X画像AI判定失敗: " + e.message.orEmpty().take(90)
+                                    "OpenRouter model or API key is not configured")
+                            } else {
+                                message?.text = "X画像のAI関連性を判定中: $query"
+                                if (!current() || !enabled()) return@launch
+                                val (verdict, reason) = ResearchVisionReviewer(this@ChromeAssistService)
+                                    .reviewVerdict(key, model, goal, query, screenshot)
+                                if (!current() || !enabled()) return@launch
+                                researchEvidenceStore.saveScreenReview(screenshot, verdict, reason)
+                                log?.record("vision_result", verdict)
+                                // Same explicit opt-in setting governs cloud image extraction.
+                                try {
+                                    val likes = withTimeoutOrNull(25000L) {
+                                        if (!current() || !enabled()) return@withTimeoutOrNull null
+                                        ResearchVisionReviewer(this@ChromeAssistService)
+                                            .extractLikes(key, model, query, screenshot)
+                                    }
+                                    if (!current() || !enabled()) return@launch
+                                    if (likes == null) {
+                                        log?.record("image_likes_timeout", "page=" + page)
+                                    } else {
+                                        val added = researchEvidenceStore.saveImageLikes(query, screenshot, likes)
+                                        log?.record("image_likes_saved", "page=" + page + "; count=" + added)
+                                    }
+                                } catch (e: java.util.concurrent.CancellationException) {
+                                    throw e
+                                } catch (e: SecurityException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (!current() || !enabled()) return@launch
+                                    log?.record("image_likes_error", e.javaClass.simpleName)
+                                }
+                                message?.text = "X画像AI判定: $verdict（投稿単位の検証は未完了）"
                             }
+                        } catch (e: java.util.concurrent.CancellationException) {
+                            throw e
+                        } catch (e: SecurityException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (!current() || !enabled()) return@launch
+                            log?.record("vision_error", e.javaClass.simpleName)
+                            researchEvidenceStore.saveScreenReview(screenshot, "screen_error",
+                                e.message.orEmpty().take(200))
+                            message?.text = "X画像AI判定失敗: " + e.message.orEmpty().take(90)
                         }
-                        memory.record("x.com", query, "screenshot", "", screenshot, "unknown",
-                            "Screen captured; $recorded text candidates linked, unverified")
+                    })
+                    if (stop != null) {
+                        log.record("research_stopped", "page=$page; capture=" + stop.name)
+                        if (xResearchActive && token == xResearchToken)
+                            message?.text = "調査停止：${stop.label}。検証済み本文の追加 $verifiedCount 件"
+                        return@launch
                     }
+                    val screenshot = checkNotNull(capture).uri
+                    capturedScreens++
+                    log.record("screen_capture", "page=$page; text_candidate=$relevant; saved=true")
+                    memory.record("x.com", query, "screenshot", "", screenshot, "unknown",
+                        "Screen captured; $recorded text candidates linked, unverified")
                     memory.record("x.com", query, "read-results", "", before.take(80),
                         "unknown",
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
-                    message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
+                    message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ 保存、候補 $saved 件"
                     if (page < 5) {
-                        if (!xResearchActive || token != xResearchToken ||
-                            xResultDestination(query) != XSearchEvidence.Destination.RESULTS) break
+                        if (!current()) return@launch
                         val scrolled = scrollXResults()
                         log?.record("scroll", "page=" + page + "; success=" + scrolled)
                         if (!scrolled) {
                             incomplete = true
                             log.record("research_stopped", "scroll_unavailable; page=" + page)
                             message?.text = "スクロールできず停止（画面 " + page + "/5）。ログ: " + log.location()
-                            break
+                            return@launch
                         }
                         delay(1600)
                     }
@@ -812,6 +886,9 @@ class ChromeAssistService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (xResearchActive && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            xWindowGeneration++
+        }
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {
@@ -1322,7 +1399,10 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        xResearchActive = false
+        xResearchToken++
+    }
     override fun onDestroy() {
         autoRunning = false
         runToken++
