@@ -50,6 +50,9 @@ object SettingsBackup {
     internal fun restoreValues(bytes: ByteArray, password: String, put: (String, String) -> Unit) {
         val envelope = JSONObject(String(bytes, Charsets.UTF_8))
         require(envelope.getString("format") == "zero-agent-settings-v1") { "対応していないバックアップ形式です" }
+        require(!envelope.has("kdf") || envelope.get("kdf") == "PBKDF2WithHmacSHA256") {
+            "対応していない暗号化設定です"
+        }
         require(envelope.getInt("iterations") == iterations) { "対応していない暗号化設定です" }
         val salt = Base64.decode(envelope.getString("salt"), Base64.DEFAULT)
         val iv = Base64.decode(envelope.getString("iv"), Base64.DEFAULT)
@@ -59,7 +62,9 @@ object SettingsBackup {
         val decoded = cipher.doFinal(Base64.decode(envelope.getString("data"), Base64.DEFAULT))
         val values = JSONObject(String(decoded, Charsets.UTF_8))
         // Validate all fields before modifying any local setting.
-        val restored = names.filter { values.has(it) }.associateWith { values.getString(it) }
+        val restored = names.filter { values.has(it) }.associateWith { name ->
+            values.get(name) as? String ?: error("バックアップの設定値が不正です")
+        }
         restored.forEach { (name, value) -> put(name, value) }
     }
 

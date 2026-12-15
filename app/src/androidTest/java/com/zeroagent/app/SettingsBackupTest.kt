@@ -68,9 +68,14 @@ class SettingsBackupTest {
         rejected(legacy(42).toString())
     }
 
-    @Test fun validV1PreservesOmittedFields() {
+    @Test fun validV1PreservesOmittedFields() = verifyV1(legacy())
+
+    @Test fun omittedKdfRemainsCompatible() = verifyV1(legacy().apply { remove("kdf") })
+
+    private fun verifyV1(file: JSONObject) {
         val settings = original.toMutableMap()
-        SettingsBackup.restoreValues(legacy().toString().toByteArray(), password) { name, value ->
+
+        SettingsBackup.restoreValues(file.toString().toByteArray(), password) { name, value ->
             settings[name] = value
         }
         assertTrue(settings == original + mapOf("objective" to "updated", "planFollowupDraft" to "after"))
