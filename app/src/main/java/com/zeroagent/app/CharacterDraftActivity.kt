@@ -67,7 +67,7 @@ class CharacterDraftActivity : Activity() {
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
         body.addView(label("直近の操作診断: " + LocalSettings(this).get("seaartLastError", "なし")))
         body.addView(button("SeaArt操作ログを表示・更新") {
-            val log = LocalSettings(this).get("seaartActionLog")
+            val log = seaArtLog { LocalSettings(this) }.display() ?: return@button notify("操作ログを読み込めませんでした")
             android.app.AlertDialog.Builder(this)
                 .setTitle("SeaArt自動操作ログ")
                 .setMessage(log.ifBlank { "まだ操作ログがありません。自動操作を開始してください。" })
@@ -80,8 +80,8 @@ class CharacterDraftActivity : Activity() {
                 .show()
         })
         body.addView(button("SeaArt操作ログをクリア") {
-            LocalSettings(this).put("seaartActionLog", "")
-            notify("操作ログをクリアしました")
+            val cleared = seaArtLog { LocalSettings(this) }.replace("")
+            notify(if (cleared) "操作ログをクリアしました" else "操作ログをクリアできませんでした")
         })
         body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
@@ -199,7 +199,7 @@ class CharacterDraftActivity : Activity() {
                 settings.put("seaartPostCopyUris", "")
                 settings.put("seaartXHandoffReady", "")
                 settings.put("seaartLastError", "")
-                settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
+                seaArtLog { settings }.replace("SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
                 settings.put("seaartPendingState", "awaiting_create")
                 settings.put("seaartPendingSince", System.currentTimeMillis().toString())
                 notify("SeaArtで創作→モデル→LoRA→生成を自動操作します。ログイン済みであることを確認してください")
@@ -207,7 +207,7 @@ class CharacterDraftActivity : Activity() {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
                 } catch (e: Exception) {
                     settings.put("seaartPendingState", "")
-                    settings.put("seaartActionLog", settings.get("seaartActionLog") + "Chrome起動失敗: " + e.javaClass.simpleName + "\\n")
+                    seaArtLog { settings }.append(SeaArtLogFailure.LAUNCH.line(e))
                     notify("SeaArtを開けません: " + e.message)
                 }
             })

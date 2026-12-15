@@ -24,8 +24,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
     private fun trace(message: String) {
         val time = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.JAPAN)
             .format(java.util.Date())
-        val old = settings.get("seaartActionLog")
-        settings.put("seaartActionLog", (old + time + " " + message + "\n").takeLast(12000))
+        seaArtLog { settings }.append(time + " " + message + "\n")
     }
 
     suspend fun advance() {
