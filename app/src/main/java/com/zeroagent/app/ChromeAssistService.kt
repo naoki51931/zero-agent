@@ -45,6 +45,7 @@ class ChromeAssistService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var wm: WindowManager? = null
     private var panel: LinearLayout? = null
+    private val gesturePanel = GesturePanelOwner()
     private var message: TextView? = null
     private var approve: Button? = null
     private var pending = false
@@ -65,7 +66,6 @@ class ChromeAssistService : AccessibilityService() {
     private var stepsRemaining = 0
     private val recentActions = mutableSetOf<String>()
     private var recoveryAttempts = 0
-    private val maxRecoveryAttempts = 3
     private var runGoal = ""
     private var runKey = ""
     private var runModel = ""
@@ -622,6 +622,7 @@ class ChromeAssistService : AccessibilityService() {
                 browserConsentShown = false
                 chromeActive = false
                 consent.visibility = android.view.View.GONE
+                gesturePanel.invalidate()
                 panel?.visibility = android.view.View.GONE
             }
         })
@@ -660,12 +661,13 @@ class ChromeAssistService : AccessibilityService() {
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+                if (autoRunning || pending) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
                 runGoal = objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@setOnClickListener }
+                gesturePanel.invalidate()
                 autoRunning = true
                 stepsRemaining = 50
                 recentActions.clear()
@@ -696,6 +698,7 @@ class ChromeAssistService : AccessibilityService() {
             setOnClickListener {
                 try {
                     runCatching { activeXLog?.record("results_opened", "activity") }
+                    gesturePanel.invalidate()
                     panel?.visibility = android.view.View.GONE
                     startActivity(Intent(this@ChromeAssistService, XResearchResultsActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -733,6 +736,7 @@ class ChromeAssistService : AccessibilityService() {
         val closeFloat = Button(this).apply {
             text = "× 閉じる"
             setOnClickListener {
+                gesturePanel.invalidate()
                 floatingDismissed = true
                 layout.visibility = android.view.View.GONE
             }
@@ -815,6 +819,7 @@ class ChromeAssistService : AccessibilityService() {
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {
+                gesturePanel.invalidate()
                 panel?.visibility = android.view.View.GONE
             }
             return
@@ -944,6 +949,7 @@ class ChromeAssistService : AccessibilityService() {
                     isSupportedScreen(foregroundPackage)) return@launch
                 chromeActive = false
                 browserConsentShown = false
+                gesturePanel.invalidate()
                 panel?.visibility = android.view.View.GONE
                 proposedIndex = null
                 proposedAction = null
@@ -1010,7 +1016,9 @@ class ChromeAssistService : AccessibilityService() {
         message?.text = "AIが画面の文字と操作対象を解析しています…"
         pending = true
         scope.launch {
+            var handedOff = false
             try {
+                if (automatic && !acceptAutomaticResult(autoRunning, token, runToken)) return@launch
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
                 val pageContext = "現在URL: ${currentUrl ?: "取得不可（推測禁止）"}\n" +
@@ -1021,19 +1029,18 @@ class ChromeAssistService : AccessibilityService() {
                     "; 過去の実行経験（画面変化は目標達成を意味しない）: " + experienceHints(goal) + "\n直近の試行済み操作（同じ操作を避ける）: " + recentActions.toList().takeLast(8).joinToString("; ")
                 // Verify the goal against the freshly observed controls, not against
                 // whether a click succeeded or the screen fingerprint changed.
-                if (automatic && BrowserAgent.verifyGoal(runKey, runModel, goal,
-                        "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")) {
-                    if (autoRunning && token == runToken) {
+                if (automatic) {
+                    val verified = BrowserAgent.verifyGoal(runKey, runModel, goal,
+                        "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")
+                    if (!shouldSuggestAfterVerification(verified, acceptAutomaticResult(autoRunning, token, runToken)) { status ->
                         autoRunning = false
-                        message?.text = "現在の画面から目標達成を確認しました。連続操作を終了します"
-                    }
-                    return@launch
+                        message?.text = status
+                    }) return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (automatic && !acceptAutomaticResult(autoRunning, token, runToken)) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1054,44 +1061,45 @@ class ChromeAssistService : AccessibilityService() {
                             return@launch
                         }
                         delay(650)
-                        if (autoRunning && token == runToken) {
+                        if (acceptAutomaticResult(autoRunning, token, runToken)) {
                             val learningLabel = nodeLabels.getOrNull(index).orEmpty()
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
                             val changed = succeeded && screenChanged(before)
-                            if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
-                            rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
-                            stepsRemaining--
-                            val canContinue = stepsRemaining > 0 &&
-                                autoRunning && token == runToken &&
-                                (changed || recoveryAttempts < maxRecoveryAttempts)
-                            if (canContinue) {
-                                if (!changed) {
-                                    // One bounded recovery: re-observe and ask for a DIFFERENT
-                                    // visible action. The existing recentActions guard prevents
-                                    // repeating the same URL/label/action/value combination.
-                                    recoveryAttempts++
-                                    message?.text = "操作結果を再確認します（復旧 $recoveryAttempts / $maxRecoveryAttempts）"
-                                } else {
-                                    recoveryAttempts = 0
-                                    message?.text = "画面の変化を確認。次の操作を解析します"
+                            finishAutomaticStep(
+                                recoveryAttempts, stepsRemaining - 1, succeeded, changed,
+                                acceptAutomaticResult(autoRunning, token, runToken),
+                                record = {
+                                    if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
+                                    rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
+                                },
+                                stop = { attempts, reason ->
+                                    stepsRemaining--
+                                    recoveryAttempts = attempts
+                                    autoRunning = false
+                                    message?.text = reason
+                                },
+                                continueRun = { attempts, status ->
+                                    stepsRemaining--
+                                    recoveryAttempts = attempts
+                                    message?.text = status
+                                    handedOff = true
+                                    pending = false
+                                    analyze(true, token)
                                 }
-                                pending = false
-                                analyze(true, token)
-                            } else {
-                                autoRunning = false
-                                message?.text = when {
-                                    !succeeded -> "操作に失敗したため停止しました"
-                                    !changed -> "画面変化なし。復旧回数の上限に達したため停止しました。目標達成は未確認です"
-                                    stepsRemaining <= 0 -> "最大50回の操作を終了しました。目標達成は未確認です"
-                                    else -> "連続操作を停止しました。目標達成は未確認です"
-                                }
-                            }
+                            )
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
-            } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
-            finally { pending = false }
+            } catch (e: Exception) {
+                if (!automatic || (acceptAutomaticResult(autoRunning, token, runToken))) {
+                    message?.text = "解析エラー: ${e.message?.take(120)}"
+                    if (automatic) autoRunning = false
+                }
+            } finally {
+                // A recursive analyze now owns the pending flag.
+                if (!handedOff) pending = false
+            }
         }
     }
 
@@ -1270,23 +1278,47 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
-    private fun clickNodeOrTap(node: AccessibilityNodeInfo, index: Int): Boolean {
+    private fun clickNodeOrTap(node: AccessibilityNodeInfo, index: Int, automatic: Boolean): Boolean {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         val rect = candidateBounds.getOrNull(index) ?: return false
         if (rect.isEmpty) return false
-        panel?.visibility = android.view.View.GONE
         val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 90)).build()
-        return dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                panel?.visibility = android.view.View.VISIBLE
-            }
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                panel?.visibility = android.view.View.VISIBLE
-                message?.text = "座標タップがキャンセルされました"
-            }
-        }, null)
+        val token = runToken
+        val target = panel
+        val window = node.windowId
+        val pkg = node.packageName?.toString()
+        val visible = target != null && target.visibility == android.view.View.VISIBLE
+        val finish = gesturePanel.begin(
+            canRestore = {
+                if (!visible || target !== panel || target?.isAttachedToWindow != true ||
+                    !chromeActive || !isSupportedScreen(pkg)) false
+                else {
+                    val foreground = rootInActiveWindow
+                    try {
+                        foreground != null && foreground.windowId == window &&
+                            foreground.packageName?.toString() == pkg
+                    } finally {
+                        foreground?.recycle()
+                    }
+                }
+            },
+            restore = { target?.visibility = android.view.View.VISIBLE },
+            current = { token == runToken && (!automatic || autoRunning) },
+            notifyCancelled = { message?.text = "座標タップがキャンセルされました" }
+        )
+        if (visible) target?.visibility = android.view.View.GONE
+        var accepted = false
+        try {
+            accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) = finish(false)
+                override fun onCancelled(gestureDescription: GestureDescription?) = finish(true)
+            }, null)
+            return accepted
+        } finally {
+            gesturePanel.onDispatchResult(accepted, finish)
+        }
     }
 
     private fun clickApproved(automatic: Boolean = false): Boolean {
@@ -1307,7 +1339,7 @@ class ChromeAssistService : AccessibilityService() {
             val success = if (action.type == "fill" && action.value.length <= 300) {
                 val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, action.value) }
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            } else if (action.type == "click") clickNodeOrTap(node, index) else false
+            } else if (action.type == "click") clickNodeOrTap(node, index, automatic) else false
             message?.text = if (success) "操作しました。${if (automatic) "次の画面を確認中" else "次の操作は再提案してください"}" else "操作できませんでした"
             root?.recycle()
             if (success && !automatic) scope.launch {
@@ -1324,11 +1356,87 @@ class ChromeAssistService : AccessibilityService() {
 
     override fun onInterrupt() {}
     override fun onDestroy() {
+        gesturePanel.invalidate()
         autoRunning = false
         runToken++
         panel?.let { wm?.removeView(it) }
         nodes.forEach { it.recycle() }
         scope.cancel()
         super.onDestroy()
+    }
+}
+
+internal fun acceptAutomaticResult(running: Boolean, token: Int, currentToken: Int): Boolean =
+    running && token == currentToken
+
+internal fun shouldSuggestAfterVerification(
+    verified: Boolean,
+    active: Boolean,
+    finish: (String) -> Unit
+): Boolean {
+    if (!active) return false
+    if (!verified) return true
+    finish("現在の画面から目標達成を確認しました。連続操作を終了します")
+    return false
+}
+
+internal fun finishAutomaticStep(
+    recoveryAttempts: Int,
+    stepsRemaining: Int,
+    succeeded: Boolean,
+    changed: Boolean,
+    active: Boolean,
+    record: () -> Unit,
+    stop: (Int, String) -> Unit,
+    continueRun: (Int, String) -> Unit
+) {
+    val maxRecoveryAttempts = 3
+    // A cancelled or superseded run no longer owns the status display.
+    if (!active) return
+
+    if (recoveryAttempts <= maxRecoveryAttempts) record()
+    // Count recoveries already started. The initial action is attempt zero.
+    when {
+        stepsRemaining <= 0 && !succeeded ->
+            stop(recoveryAttempts, "操作に失敗したため停止しました")
+        stepsRemaining <= 0 ->
+            stop(recoveryAttempts, "最大50回の操作を終了しました。目標達成は未確認です")
+        changed && recoveryAttempts <= maxRecoveryAttempts -> continueRun(0, "画面の変化を確認。次の操作を解析します")
+        recoveryAttempts >= maxRecoveryAttempts ->
+            stop(maxRecoveryAttempts, "復旧回数の上限に達したため停止しました。目標達成は未確認です")
+        else -> {
+            val next = recoveryAttempts + 1
+            continueRun(next, "操作結果を再確認します（復旧 $next / $maxRecoveryAttempts）")
+        }
+    }
+}
+
+// Main-thread only. A stop ends result delivery, not ownership of a hidden panel.
+internal class GesturePanelOwner {
+    private var owner: Any? = null
+
+    fun invalidate() {
+        owner = null
+    }
+
+    fun onDispatchResult(accepted: Boolean, finish: (Boolean) -> Unit) {
+        if (!accepted) finish(false)
+    }
+
+    fun begin(
+        canRestore: () -> Boolean,
+        restore: () -> Unit,
+        current: () -> Boolean,
+        notifyCancelled: () -> Unit
+    ): (Boolean) -> Unit {
+        val ticket = Any()
+        owner = ticket
+        return finish@{ cancelled ->
+            if (owner !== ticket) return@finish
+            owner = null
+            if (!canRestore()) return@finish
+            restore()
+            if (cancelled && current()) notifyCancelled()
+        }
     }
 }
