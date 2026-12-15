@@ -45,4 +45,9 @@ class XImageAssociationGuardTest {
         assertNull(XImageAssociationGuard.mediaHash("https://pbs.twimg.com.evil.example/media/Example_123"))
         assertNull(XImageAssociationGuard.mediaHash("https://pbs.twimg.com/other/Example_123"))
     }
+
+    @Test fun largerBitmapCannotReuseSmallerDisplayObservation() {
+        assertEquals(listOf(anchor), associate(frame))
+        assertEquals(emptyList<Anchor>(), XImageAssociationGuard.associate(frame, frame, 1200, 1800))
+    }
 }
