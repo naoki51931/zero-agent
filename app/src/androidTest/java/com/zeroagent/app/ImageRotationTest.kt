@@ -1,6 +1,9 @@
 package com.zeroagent.app
 
-import android.app.UiAutomation
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import android.graphics.Bitmap
 import android.graphics.Point
 import android.hardware.display.DisplayManager
@@ -19,11 +22,17 @@ import org.junit.Test
 class ImageRotationTest {
     @Test fun stablePortraitLandscapeAndReturn() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val automation = instrumentation.uiAutomation
+        val context = instrumentation.targetContext
         val manager = requireNotNull(instrumentation.targetContext.getSystemService(DisplayManager::class.java))
         val listener = ChromeAssistService.ImageDisplayListener()
         val display = requireNotNull(manager.getDisplay(Display.DEFAULT_DISPLAY))
-        val initial = display.rotation
+        fun withActivity(block: (MainActivity) -> Unit) {
+            instrumentation.runOnMainSync {
+                val activity = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().single()
+                block(activity)
+            }
+        }
         val viewport = Box(0, 0, 200, 200)
         val anchors = listOf(Anchor("123456", "a".repeat(64), viewport, Box(20, 30, 100, 140)))
 
@@ -37,15 +46,30 @@ class ImageRotationTest {
         }
 
         fun rotate(rotation: Int): Frame {
-            assertTrue(automation.setRotation(rotation))
+            withActivity {
+                it.requestedOrientation = if (rotation == 0) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
             val deadline = SystemClock.uptimeMillis() + 10000
             while (display.rotation != rotation && SystemClock.uptimeMillis() < deadline) {
                 SystemClock.sleep(50)
             }
             instrumentation.waitForIdleSync()
+            while (SystemClock.uptimeMillis() < deadline) {
+                var ready = false
+                instrumentation.runOnMainSync {
+                    ready = ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(Stage.RESUMED).any { it is MainActivity && it.hasWindowFocus() }
+                }
+                if (ready) break
+                SystemClock.sleep(50)
+            }
             return frame().also { assertEquals(rotation, it.rotation) }
         }
 
+        instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        instrumentation.waitForIdleSync()
         manager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
         try {
             val portrait = rotate(0)
@@ -65,8 +89,7 @@ class ImageRotationTest {
             } finally { bitmap.recycle() }
         } finally {
             manager.unregisterDisplayListener(listener)
-            automation.setRotation(initial)
-            automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+            withActivity { it.finish() }
         }
     }
 }
