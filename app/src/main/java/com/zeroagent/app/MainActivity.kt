@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.zeroagent.app.openrouter.ImageInput
 import com.zeroagent.app.openrouter.OpenRouterClient
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
@@ -213,13 +214,23 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
 
-    suspend fun loadModels() {
+    var imageInput by remember(model) { mutableStateOf<ImageInput?>(null) }
+    var latestRefresh by remember { mutableStateOf(0L) }
+
+    suspend fun loadModels(manual: Boolean = false) {
+        val selected = if (manual) model else null
+        if (manual) {
+            latestRefresh++
+            imageInput = ImageInput.UNKNOWN
+        }
+        val refresh = latestRefresh
         status = "MODELS LOADING"
         modelLoadMessage = "OpenRouterからモデル一覧を取得中…"
         try {
-            val loaded = openRouter.fetchModels(apiKey)
-            models = loaded
-            modelLoadMessage = "${loaded.size}件のモデルを取得しました"
+            val loaded = openRouter.fetchModels(apiKey, selected)
+            models = loaded.models
+            if (manual && refresh == latestRefresh && selected == model) imageInput = loaded.imageInput
+            modelLoadMessage = "${loaded.models.size}件のモデルを取得しました"
             status = "READY"
         } catch (e: Exception) {
             modelLoadMessage = e.message ?: "モデル取得エラー"
@@ -307,10 +318,13 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 HorizontalDivider()
                 Text("OpenRouter AI", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
+                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels(manual = true) } }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (status == "MODELS LOADING") "取得中…" else "最新モデル一覧を再取得")
                 }
                 Text(modelLoadMessage, style = MaterialTheme.typography.bodySmall)
+                imageInput?.let {
+                    Text("設定モデルの画像入力（一覧情報）: ${it.label}", style = MaterialTheme.typography.bodySmall)
+                }
 
                 ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
                     OutlinedTextField(value = provider, onValueChange = {}, readOnly = true, label = { Text("AI系統") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
