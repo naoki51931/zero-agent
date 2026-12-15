@@ -115,3 +115,9 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### D09 APIキー（設定バックアップ範囲・実装済み、実機未検証）
+- 重要度は中（暗号化ファイルの移行可能性）。基準 33a5be554fe5550067cf6104e6a4501e98116140。LocalSettingsはKeystoreとEncryptedSharedPreferencesを使用。平文漏えいや別端末での復号は確認していない。
+- Android 12以降でallowBackup=falseでも端末移行を許す場合を仮定。Manifestからdevice-transferの除外を適用する合成2ファイル試験で、zero_agent_settings.xmlは変更前に候補、変更後に除外。対照は両方で候補。クラウドの無効設定は維持。SettingsTransferTestはソースXMLを検査する。
+- SettingsBackupはapiKeyを含むJSONをPBKDF2-HMAC-SHA256（21万回）とAES-GCMで暗号化し、認証後に復元する。Pythonによる独立したv1模擬試験で平文値なし、往復一致、誤パスワードと改ざん拒否を確認。アプリの旧ファイル復元は未検証。手動形式・保存先・復元処理は変更なし。
+- PRとCIはcodex/d09-settings-transferのドラフトで追跡。メーカー別転送と既存設定の実機確認は保留。

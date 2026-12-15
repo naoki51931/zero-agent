@@ -6,6 +6,7 @@
         android:label="Zero Agent"
         android:icon="@drawable/zero_agent_icon_500"
         android:roundIcon="@drawable/zero_agent_icon_500"
+        android:dataExtractionRules="@xml/settings_extraction_rules"
         android:allowBackup="false">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
