@@ -55,3 +55,10 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+## A08 回転とローカル画像範囲（[独立ドラフト #169](https://github.com/naoki51931/zero-agent/pull/169)）
+
+XImageAssociationGuard.associate では撮影前後の実寸と Bitmap 寸法、観測世代を照合する。回転後に元の範囲へ戻っても変更通知をまたぐ観測は捨て、新しい観測同士で照合する。
+- 基準 main `33a5be554fe5550067cf6104e6a4501e98116140`（[Android Build 成功](https://github.com/naoki51931/zero-agent/actions/runs/49262516799)）。[修正前 JVM](https://github.com/naoki51931/zero-agent/actions/runs/49625424453) `64e9ec6f4405cc615e92abefa443a91e4efbba11` で 62 件中 1 件失敗。1000×1800 の正常例は通り、1200×1800 でも同じ範囲を返した（largerBitmapCannotReuseSmallerDisplayObservation）。
+- 検証 HEAD `467e51a3311d4395c4e86c4c80bbc24484a9001c`（文書追記前）。[Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49626765364) と [API 35](https://github.com/naoki51931/zero-agent/actions/runs/49626765451) 成功。JVM は同寸の 180 度を含む全回転ペア、未知値、寸法・窓・範囲変更を検証。計装は自作 MainActivity の向きを指定し、合成 Bitmap と模擬アンカーで縦の正常例、横への変更、縦復帰時の旧観測拒否と新観測の採用を確認。
+- 本 PR の smoke は画面撮影を抑止。実機、外部アプリの撮影経路は未検証。変更通知が届かず前後の観測値も同一となる一時変化は識別できない。外部操作・送信や許可範囲は拡張せず、1セット4枚固定、S04 は変更なし。

@@ -98,3 +98,10 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+## A08 回転とローカル画像範囲（[独立ドラフト #169](https://github.com/naoki51931/zero-agent/pull/169)）
+
+撮影前後の既定ディスプレイの実寸がどちらも画像寸法と一致する場合だけ、ローカル画像の範囲を関連付ける。ウィンドウの表示領域は余白を許容し、画像全体との一致は要求しない。
+- 基準 main `33a5be554fe5550067cf6104e6a4501e98116140`（[Android Build 成功](https://github.com/naoki51931/zero-agent/actions/runs/49262516799)）。[修正前 JVM](https://github.com/naoki51931/zero-agent/actions/runs/49625424453) `64e9ec6f4405cc615e92abefa443a91e4efbba11` で 62 件中 1 件失敗。1000×1800 の正常例は通り、1200×1800 でも同じ範囲を返した（largerBitmapCannotReuseSmallerDisplayObservation）。
+- 検証 HEAD `467e51a3311d4395c4e86c4c80bbc24484a9001c`（文書追記前）。[Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49626765364) と [API 35](https://github.com/naoki51931/zero-agent/actions/runs/49626765451) 成功。JVM は同寸の 180 度を含む全回転ペア、未知値、寸法・窓・範囲変更を検証。計装は自作 MainActivity の向きを指定し、合成 Bitmap と模擬アンカーで縦の正常例、横への変更、縦復帰時の旧観測拒否と新観測の採用を確認。
+- 本 PR の smoke は画面撮影を抑止。実機、外部アプリの撮影経路は未検証。変更通知が届かず前後の観測値も同一となる一時変化は識別できない。外部操作・送信や許可範囲は拡張せず、1セット4枚固定、S04 は変更なし。
