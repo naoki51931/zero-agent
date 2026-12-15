@@ -50,7 +50,7 @@ class InitialPlanCancellationTest {
                     closed.countDown()
                 }
             }
-            if (stop == Stop.HEADERS) pause()
+            if (stop == Stop.HEADERS || stop == Stop.BEFORE_PUBLICATION) pause()
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(200).message("OK").body(source.buffer().asResponseBody()).build()
         }.build())
@@ -67,6 +67,9 @@ class InitialPlanCancellationTest {
                     assertTrue("HTTP call still active at $stop", call.isCanceled())
                 }
                 Stop.BEFORE_PUBLICATION -> {
+                    // Force an actual suspension before permitting a fast in-memory response.
+                    assertTrue(blocked.await(5, TimeUnit.SECONDS))
+                    release.countDown()
                     assertTrue(closed.await(5, TimeUnit.SECONDS))
                     task.cancel()
                 }
