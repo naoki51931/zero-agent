@@ -65,7 +65,6 @@ class ChromeAssistService : AccessibilityService() {
     private var stepsRemaining = 0
     private val recentActions = mutableSetOf<String>()
     private var recoveryAttempts = 0
-    private val maxRecoveryAttempts = 3
     private var runGoal = ""
     private var runKey = ""
     private var runModel = ""
@@ -1062,31 +1061,20 @@ class ChromeAssistService : AccessibilityService() {
                             if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                             rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
                             stepsRemaining--
-                            val canContinue = stepsRemaining > 0 &&
-                                autoRunning && token == runToken &&
-                                (changed || recoveryAttempts < maxRecoveryAttempts)
-                            if (canContinue) {
-                                if (!changed) {
-                                    // One bounded recovery: re-observe and ask for a DIFFERENT
-                                    // visible action. The existing recentActions guard prevents
-                                    // repeating the same URL/label/action/value combination.
-                                    recoveryAttempts++
-                                    message?.text = "操作結果を再確認します（復旧 $recoveryAttempts / $maxRecoveryAttempts）"
-                                } else {
-                                    recoveryAttempts = 0
-                                    message?.text = "画面の変化を確認。次の操作を解析します"
+                            finishAutomaticStep(
+                                recoveryAttempts, stepsRemaining, succeeded, changed,
+                                autoRunning && token == runToken,
+                                stop = { reason ->
+                                    autoRunning = false
+                                    message?.text = reason
+                                },
+                                continueRun = { attempts, status ->
+                                    recoveryAttempts = attempts
+                                    message?.text = status
+                                    pending = false
+                                    analyze(true, token)
                                 }
-                                pending = false
-                                analyze(true, token)
-                            } else {
-                                autoRunning = false
-                                message?.text = when {
-                                    !succeeded -> "操作に失敗したため停止しました"
-                                    !changed -> "画面変化なし。復旧回数の上限に達したため停止しました。目標達成は未確認です"
-                                    stepsRemaining <= 0 -> "最大50回の操作を終了しました。目標達成は未確認です"
-                                    else -> "連続操作を停止しました。目標達成は未確認です"
-                                }
-                            }
+                            )
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
@@ -1330,5 +1318,33 @@ class ChromeAssistService : AccessibilityService() {
         nodes.forEach { it.recycle() }
         scope.cancel()
         super.onDestroy()
+    }
+}
+internal fun finishAutomaticStep(
+    recoveryAttempts: Int,
+    stepsRemaining: Int,
+    succeeded: Boolean,
+    changed: Boolean,
+    active: Boolean,
+    stop: (String) -> Unit,
+    continueRun: (Int, String) -> Unit
+) {
+    val maxRecoveryAttempts = 3
+    val canContinue = stepsRemaining > 0 && active &&
+        (changed || recoveryAttempts < maxRecoveryAttempts)
+    if (canContinue) {
+        if (!changed) {
+            val next = recoveryAttempts + 1
+            continueRun(next, "操作結果を再確認します（復旧 $next / $maxRecoveryAttempts）")
+        } else {
+            continueRun(0, "画面の変化を確認。次の操作を解析します")
+        }
+    } else {
+        stop(when {
+            !succeeded -> "操作に失敗したため停止しました"
+            !changed -> "画面変化なし。復旧回数の上限に達したため停止しました。目標達成は未確認です"
+            stepsRemaining <= 0 -> "最大50回の操作を終了しました。目標達成は未確認です"
+            else -> "連続操作を停止しました。目標達成は未確認です"
+        })
     }
 }
