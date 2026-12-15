@@ -100,7 +100,7 @@ class SeaArtIntegratedImportTest {
     @Test fun revokedCancelledReopenedAndManuallyImportedOnlyOnce() {
         with(Fixture()) {
             grant = FolderAccess.LOST
-            assertEquals("permission_needed", scan())
+            assertEquals("permission_needed", scan(manual = request))
             grant = FolderAccess.READY
             assertFalse(pick(null))
             assertFalse(pick(tree + "other"))
@@ -121,7 +121,7 @@ class SeaArtIntegratedImportTest {
     @Test fun lossAfterVerificationKeepsProofAndRequiresSpecificRecovery() {
         with(Fixture()) {
             failQuery = 2
-            assertEquals("permission_needed", scan())
+            assertEquals("permission_needed", scan(manual = request))
             val original = proof
             assertTrue(original.isNotEmpty())
             assertEquals(Policy.RESELECT_PROOF, state)
@@ -175,12 +175,13 @@ class SeaArtIntegratedImportTest {
             with(Fixture()) {
                 loseOnCreate = duringCreate
                 failClose = !duringCreate
-                assertEquals(Guard.STARTED, scan())
+                assertEquals(Guard.STARTED, scan(manual = request))
                 assertFalse(pick(tree))
                 SeaArtDownloadImporter.stop(LocalSettings(context))
                 scan(proof)
                 scan(manual = request)
                 assertEquals(Guard.INTERRUPTED, state)
+                assertTrue(manualImportHandoff(scan(manual = request)).contains("再コピーはせず"))
                 assertEquals(1, creates)
                 assertEquals(if (duringCreate) 0 else 1, writes)
                 assertEquals("0", get("seaartImagesInRound"))
