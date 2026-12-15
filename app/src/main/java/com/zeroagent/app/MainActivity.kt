@@ -20,6 +20,9 @@ import com.zeroagent.app.openrouter.OpenRouterClient
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import com.zeroagent.app.openrouter.PlanResult
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,6 +39,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val openRouter = remember { OpenRouterClient() }
     val providers = listOf("OpenAI", "Gemini", "Claude", "Grok", "その他")
     val reasoningOptions = listOf("low", "medium", "high")
+    var initialJob by remember { mutableStateOf<Job?>(null) }
     var status by remember { mutableStateOf("READY") }
     var mode by remember { mutableStateOf(settings.get("mode", "HYBRID")) }
     var apiKey by remember { mutableStateOf(settings.get("apiKey", "")) }
@@ -332,9 +336,36 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 }
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
-                Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
+                Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = initialJob == null && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
+                    if (initialJob != null) return@Button
+                    val goal = objective
+                    status = "PLANNING"
+                    initialJob = scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            when (val reply = openRouter.startPlan(apiKey, model, goal, reasoning)) {
+                                is PlanResult.Success -> {
+                                    result = reply.content
+                                    planTitle = titleFromPlan(result, goal)
+                                    guideSteps = stepsFromPlan(result)
+                                    planExpanded = true
+                                    status = "PLAN READY"
+                                    guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                                    browserOpen = true
+                                }
+                                is PlanResult.Error -> status = reply.message
+                            }
+                        } finally {
+                            initialJob = null
+                        }
+                    }
+                    initialJob?.start()
                 }) { Text("企画生成・拡散案を作る") }
+                if (initialJob != null) {
+                    OutlinedButton(onClick = {
+                        initialJob?.cancel()
+                        status = "企画生成をキャンセルしました"
+                    }) { Text("企画生成をキャンセル") }
+                }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
@@ -374,7 +405,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            enabled = followupAnswer.isNotBlank() && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
+                            enabled = followupAnswer.isNotBlank() && initialJob == null && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
                             onClick = {
                                 val answer = followupAnswer.trim()
                                 val previousPlan = result.take(6000)
