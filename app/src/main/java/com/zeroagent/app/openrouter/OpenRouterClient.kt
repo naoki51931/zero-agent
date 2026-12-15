@@ -1,5 +1,10 @@
 package com.zeroagent.app.openrouter
 
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -50,6 +55,7 @@ class OpenRouterClient(private val client: OkHttpClient = OkHttpClient()) {
         val plan = createInitialPlan(apiKey, model, objective, reasoning)
         // MainActivity persists result as lastPlan. Only publish a complete plan.
         if (plan !is InitialPlanResponse.Ready) return "FAILED"
+        currentCoroutineContext().ensureActive()
         onReady(plan.text)
         return "PLAN READY"
     }
@@ -59,9 +65,21 @@ class OpenRouterClient(private val client: OkHttpClient = OkHttpClient()) {
     ): InitialPlanResponse = withContext(Dispatchers.IO) {
         try {
             val request = planRequest(apiKey, model, objective, reasoningEffort)
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) InitialPlanResponse.Invalid
-                else parseInitialPlan(response.body?.string().orEmpty())
+            val call = client.newCall(request)
+            // Keep the cancellation hook installed through the blocking body read.
+            suspendCancellableCoroutine<InitialPlanResponse> { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                if (!continuation.isActive) return@suspendCancellableCoroutine
+                val result = try {
+                    call.execute().use { response ->
+                        if (!continuation.isActive || !response.isSuccessful) InitialPlanResponse.Invalid
+                        else parseInitialPlan(response.body?.string().orEmpty())
+                    }
+                } catch (e: Exception) {
+                    continuation.resumeWithException(e)
+                    return@suspendCancellableCoroutine
+                }
+                continuation.resume(result)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

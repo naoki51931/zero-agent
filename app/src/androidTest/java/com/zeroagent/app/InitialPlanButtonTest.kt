@@ -5,6 +5,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import com.zeroagent.app.openrouter.OpenRouterClient
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -59,6 +67,50 @@ class InitialPlanButtonTest {
         ui.runOnIdle {
             assertEquals(2, calls)
             assertEquals(1, completions)
+        }
+    }
+
+    @Test fun leavingButtonCancelsHttpAndReturnDoesNotSend() {
+        val visible = mutableStateOf(true)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val published = AtomicInteger()
+        lateinit var call: Call
+        val client = OpenRouterClient(OkHttpClient.Builder().addInterceptor { chain ->
+            calls.incrementAndGet()
+            call = chain.call()
+            started.countDown()
+            release.await(15, TimeUnit.SECONDS)
+            throw IOException("synthetic disconnect")
+        }.build())
+        ui.setContent {
+            if (visible.value) Column {
+                InitialPlanButton(remember { InitialPlanState() }, true) {
+                    client.requestInitialPlan("fake", "fake/model", "test", "high") {
+                        published.incrementAndGet()
+                    }
+                }
+            }
+        }
+        val button = ui.onNodeWithText("企画生成・拡散案を作る")
+        try {
+            button.performClick()
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            ui.onNodeWithText("AIの応答を待っています").assertIsDisplayed()
+            ui.runOnIdle { visible.value = false }
+            button.assertDoesNotExist()
+            ui.waitForIdle()
+            assertTrue(call.isCanceled())
+        } finally {
+            release.countDown()
+        }
+        ui.runOnIdle { visible.value = true }
+        button.assertIsEnabled()
+        ui.onNodeWithText("AIの応答を待っています").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(1, calls.get())
+            assertEquals(0, published.get())
         }
     }
 }
