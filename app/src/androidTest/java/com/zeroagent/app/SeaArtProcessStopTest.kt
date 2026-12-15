@@ -30,7 +30,10 @@ class SeaArtProcessStopTest {
         val unknown = if (generate) "generation_submission_unknown" else "download_intent_unknown"
         val accepted = if (generate) "awaiting_download" else "download_requested"
         val evidence = if (generate) arrayOf("seaartGenerationBaseline" to "oldasset1",
-            "seaartGenerationScope" to "create", "seaartGenerationSawBusy" to "")
+            "seaartGenerationScope" to "create", "seaartGenerationSawBusy" to "",
+            "seaartRequestedAssetIds" to "", "seaartSelectedAssetId" to "",
+            "seaartExpectedDownloadName" to "", "seaartImportReservation" to "",
+            "seaartPendingSince" to "100")
         else arrayOf("seaartRequestedAssetIds" to "asset0001", "seaartDownloadIntentAt" to "100",
             "seaartImportReservation" to "")
         val guard = SeaArtIrreversibleStep({ prefs.get(state) },

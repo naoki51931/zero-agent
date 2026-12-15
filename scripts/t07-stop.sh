@@ -22,8 +22,16 @@ for kind in generate download; do
   echo "$kind committed, dispatch entered pid=$old"
   adb shell am force-stop "$pkg"
   wait "$writer" || true # interrupted instrumentation is expected
-  processes=$(adb shell ps -A -o PID,NAME)
-  awk -v pid="$old" -v pkg="$pkg" 'NR>1 && ($1==pid || $2==pkg) {bad=1} END {exit (NR<2 || bad)}' <<< "$processes"
+  # am force-stop can return while the old process is still exiting.
+  for attempt in {1..15}; do
+    processes=$(adb shell ps -A -o PID,NAME)
+    awk 'NR==1 && $1=="PID" && $2=="NAME" {header=1} END {exit (!header || NR<2)}' <<< "$processes"
+    remaining=$(awk -v pid="$old" -v pkg="$pkg" '$1==pid || $2==pkg' <<< "$processes")
+    [[ -z "$remaining" ]] && break
+    echo "$kind waiting for exit: $remaining"
+    sleep 1
+  done
+  [[ -z "$remaining" ]]
   echo "$kind pid=$old absent"
   adb shell am instrument -w "${args[@]}" -e t07Phase verify "$runner" | tee "$kind.log"
   grep -Fx 'OK (1 test)' "$kind.log"
