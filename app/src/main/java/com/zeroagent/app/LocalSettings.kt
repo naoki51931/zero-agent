@@ -23,7 +23,21 @@ class LocalSettings(context: Context) {
         return edit.commit()
     }
 
+    internal fun saveSeaArtLog(text: String, since: String) {
+        prefs.edit().putString("seaartActionLog", text)
+            .putString("seaartActionLogSince", since).apply()
+    }
+
     fun put(name: String, value: String) {
         prefs.edit().putString(name, value).apply()
     }
+}
+
+/** Resolve encrypted preferences inside the diagnostic failure boundary. */
+internal fun seaArtLog(open: () -> LocalSettings): SeaArtActionLog {
+    val settings by lazy(open)
+    return SeaArtActionLog(
+        read = { settings.get("seaartActionLog") to settings.get("seaartActionLogSince") },
+        write = { text, since -> settings.saveSeaArtLog(text, since) }
+    )
 }
