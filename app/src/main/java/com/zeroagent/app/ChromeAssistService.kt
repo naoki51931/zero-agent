@@ -1011,7 +1011,7 @@ class ChromeAssistService : AccessibilityService() {
         scope.launch {
             var handedOff = false
             try {
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (automatic && !acceptAutomaticResult(autoRunning, token, runToken)) return@launch
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
                 val pageContext = "現在URL: ${currentUrl ?: "取得不可（推測禁止）"}\n" +
@@ -1025,7 +1025,7 @@ class ChromeAssistService : AccessibilityService() {
                 if (automatic) {
                     val verified = BrowserAgent.verifyGoal(runKey, runModel, goal,
                         "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")
-                    if (!shouldSuggestAfterVerification(verified, autoRunning && token == runToken) { status ->
+                    if (!shouldSuggestAfterVerification(verified, acceptAutomaticResult(autoRunning, token, runToken)) { status ->
                         autoRunning = false
                         message?.text = status
                     }) return@launch
@@ -1033,7 +1033,7 @@ class ChromeAssistService : AccessibilityService() {
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (automatic && !acceptAutomaticResult(autoRunning, token, runToken)) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1054,14 +1054,14 @@ class ChromeAssistService : AccessibilityService() {
                             return@launch
                         }
                         delay(650)
-                        if (autoRunning && token == runToken) {
+                        if (acceptAutomaticResult(autoRunning, token, runToken)) {
                             val learningLabel = nodeLabels.getOrNull(index).orEmpty()
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
                             val changed = succeeded && screenChanged(before)
                             finishAutomaticStep(
                                 recoveryAttempts, stepsRemaining - 1, succeeded, changed,
-                                autoRunning && token == runToken,
+                                acceptAutomaticResult(autoRunning, token, runToken),
                                 record = {
                                     if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                                     rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
@@ -1085,7 +1085,7 @@ class ChromeAssistService : AccessibilityService() {
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
             } catch (e: Exception) {
-                if (!automatic || (autoRunning && token == runToken)) {
+                if (!automatic || (acceptAutomaticResult(autoRunning, token, runToken))) {
                     message?.text = "解析エラー: ${e.message?.take(120)}"
                     if (automatic) autoRunning = false
                 }
@@ -1271,7 +1271,7 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
-    private fun clickNodeOrTap(node: AccessibilityNodeInfo, index: Int): Boolean {
+    private fun clickNodeOrTap(node: AccessibilityNodeInfo, index: Int, automatic: Boolean): Boolean {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         val rect = candidateBounds.getOrNull(index) ?: return false
         if (rect.isEmpty) return false
@@ -1279,11 +1279,15 @@ class ChromeAssistService : AccessibilityService() {
         val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 90)).build()
+        val token = runToken
         return dispatchGesture(gesture, object : GestureResultCallback() {
+            private fun isCurrent() = !automatic || (acceptAutomaticResult(autoRunning, token, runToken))
+
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                panel?.visibility = android.view.View.VISIBLE
+                if (isCurrent()) panel?.visibility = android.view.View.VISIBLE
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (!isCurrent()) return
                 panel?.visibility = android.view.View.VISIBLE
                 message?.text = "座標タップがキャンセルされました"
             }
@@ -1308,7 +1312,7 @@ class ChromeAssistService : AccessibilityService() {
             val success = if (action.type == "fill" && action.value.length <= 300) {
                 val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, action.value) }
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            } else if (action.type == "click") clickNodeOrTap(node, index) else false
+            } else if (action.type == "click") clickNodeOrTap(node, index, automatic) else false
             message?.text = if (success) "操作しました。${if (automatic) "次の画面を確認中" else "次の操作は再提案してください"}" else "操作できませんでした"
             root?.recycle()
             if (success && !automatic) scope.launch {
@@ -1333,6 +1337,9 @@ class ChromeAssistService : AccessibilityService() {
         super.onDestroy()
     }
 }
+
+internal fun acceptAutomaticResult(running: Boolean, token: Int, currentToken: Int): Boolean =
+    running && token == currentToken
 
 internal fun shouldSuggestAfterVerification(
     verified: Boolean,

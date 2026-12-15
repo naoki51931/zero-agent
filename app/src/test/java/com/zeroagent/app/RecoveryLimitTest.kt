@@ -69,6 +69,13 @@ class RecoveryLimitTest {
         assertEquals(listOf("record 3", "stop 3 $limit", "stop 3 $limit"), events)
     }
 
+    @Test fun stoppedOrSupersededTokenRejectsLateResults() {
+        assertEquals(true, acceptAutomaticResult(true, 7, 7))
+        assertFalse(acceptAutomaticResult(false, 7, 7))
+        assertFalse(acceptAutomaticResult(false, 7, 8))
+        assertFalse(acceptAutomaticResult(true, 7, 8))
+    }
+
     @Test fun lateVerificationAndObservationCannotPublishOrLearn() {
         for (verified in listOf(true, false)) {
             assertFalse(shouldSuggestAfterVerification(verified, false) { events.add(it) })
