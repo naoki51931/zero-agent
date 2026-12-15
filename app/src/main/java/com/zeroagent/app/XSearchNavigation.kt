@@ -5,6 +5,15 @@ internal object XSearchNavigation {
     enum class Screen { STOP, EDITABLE, PREVIOUS_RESULTS, OTHER_X }
     enum class Outcome { READY, CANCELLED, BLOCKED, EXHAUSTED }
 
+    fun backIfInteractive(interactive: () -> Boolean?, back: () -> Boolean): Boolean {
+        val allowed = try {
+            interactive() == true
+        } catch (_: RuntimeException) {
+            false
+        }
+        return allowed && back()
+    }
+
     suspend fun prepare(
         isActive: () -> Boolean,
         screen: () -> Screen,

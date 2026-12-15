@@ -210,7 +210,10 @@ class ChromeAssistService : AccessibilityService() {
             back = {
                 isActive() && xIsForeground() &&
                     previousQuery != null && xResultDestination(previousQuery) == XSearchEvidence.Destination.RESULTS &&
-                    isActive() && xIsForeground() && performGlobalAction(GLOBAL_ACTION_BACK)
+                    isActive() && xIsForeground() &&
+                    XSearchNavigation.backIfInteractive(
+                        { getSystemService(android.os.PowerManager::class.java)?.isInteractive }
+                    ) { performGlobalAction(GLOBAL_ACTION_BACK) }
             },
             pause = { delay(it) }
         )

@@ -43,4 +43,27 @@ class XSearchNavigationTest {
         assertEquals(2, clicks)
         assertEquals(1, backs)
     }
+
+    @Test fun displayLossAtBackStopsWithoutReplay() = runBlocking {
+        for (state in listOf<Boolean?>(false, null, true)) {
+            var interactive: Boolean? = true
+            var waits = 0
+            var backs = 0
+            val result = nav.prepare({ true }, { XSearchNavigation.Screen.PREVIOUS_RESULTS },
+                { false }, {
+                    interactive = state
+                    nav.backIfInteractive({ interactive }) { backs++; true }
+                }, { waits++ })
+            interactive = true
+            assertEquals(XSearchNavigation.Outcome.EXHAUSTED, result)
+            assertEquals(if (state == true) 1 else 0, backs)
+            assertEquals(if (state == true) 4 else 2, waits)
+        }
+    }
+
+    @Test fun unreadableDisplayNeverDispatchesBack() {
+        assertEquals(false, nav.backIfInteractive({ throw SecurityException() }) {
+            error("Unexpected Back")
+        })
+    }
 }
