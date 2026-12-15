@@ -98,3 +98,6 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+## E15 第1段階
+SeaArtの生成結果からダウンロード候補を選ぶ判定を SeaArtGenerationEvidence から SeaArtDownloadCandidateVerifier に分離した。生成前後の比較と保存名・時刻の照合は従来のクラスに残る。候補の確定は保存成功を意味しない。実機・実サービスは未検証。

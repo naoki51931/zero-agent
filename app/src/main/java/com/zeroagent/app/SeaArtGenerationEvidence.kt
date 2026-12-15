@@ -31,10 +31,7 @@ internal object SeaArtGenerationEvidence {
         observedUrl.findAll(label).mapNotNull { asset(it.value) }.distinctBy { it.id }.toList().singleOrNull()
 
     fun uniqueDownloadCandidate(outcome: Outcome, grid: Grid?): Asset? =
-        outcome.assets.firstOrNull { candidate ->
-            grid?.assets?.filterNotNull()?.filter { it.fileName == candidate.fileName }
-                ?.map { it.id }?.distinct()?.size == 1
-        }
+        SeaArtDownloadCandidateVerifier.uniqueDownloadCandidate(outcome, grid)
 
     fun matchesDownload(expected: String, name: String, intendedAt: Long, modifiedAt: Long): Boolean =
         expected.isNotBlank() && name == expected && intendedAt > 0L && modifiedAt > intendedAt
