@@ -248,7 +248,9 @@ class ChromeAssistService : AccessibilityService() {
         finally { items.forEach { it.recycle() } }
     }
 
-    private data class XCaptureEvidence(val uri: String, val imageAnchors: List<XImageAssociationGuard.Anchor>)
+    private sealed interface CaptureResult
+    private data class CaptureFailure(val limit: ScreenshotLimit) : CaptureResult
+    private data class XCaptureEvidence(val uri: String, val imageAnchors: List<XImageAssociationGuard.Anchor>) : CaptureResult
 
     private fun xImageFrame(query: String): XImageAssociationGuard.Frame? {
         if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
@@ -266,8 +268,8 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     /** Screenshot evidence is a page capture, not proof of a particular post. */
-    private suspend fun captureResearchEvidence(query: String, token: Int): XCaptureEvidence? {
-        if (Build.VERSION.SDK_INT < 30) return null
+    private suspend fun captureResearchEvidence(query: String, token: Int): CaptureResult {
+        ScreenshotLimit.forSdk(Build.VERSION.SDK_INT)?.let { return CaptureFailure(it) }
         val beforeFrame = xImageFrame(query)
         return suspendCancellableCoroutine { continuation ->
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
@@ -278,7 +280,7 @@ class ChromeAssistService : AccessibilityService() {
                             try {
                                 if (!continuation.isActive || !xResearchActive || token != xResearchToken ||
                                     xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
-                                    if (continuation.isActive) continuation.resume(null)
+                                    if (continuation.isActive) continuation.resume(CaptureFailure(ScreenshotLimit.FAILED))
                                     return
                                 }
                                 val hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
@@ -313,11 +315,11 @@ class ChromeAssistService : AccessibilityService() {
                                 } finally { bitmap.recycle() }
                             } finally { buffer.close() }
                         } catch (_: Exception) {
-                            if (continuation.isActive) continuation.resume(null)
+                            if (continuation.isActive) continuation.resume(CaptureFailure(ScreenshotLimit.FAILED))
                         }
                     }
                     override fun onFailure(errorCode: Int) {
-                        if (continuation.isActive) continuation.resume(null)
+                        if (continuation.isActive) continuation.resume(CaptureFailure(ScreenshotLimit.forCallback(errorCode)))
                     }
                 })
         }
@@ -397,8 +399,9 @@ class ChromeAssistService : AccessibilityService() {
             try {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
+                var lastLimit: ScreenshotLimit? = null
                 var incomplete = false
-                for ((queryIndex, query) in terms.withIndex()) {
+                queries@ for ((queryIndex, query) in terms.withIndex()) {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
                 val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
@@ -480,13 +483,24 @@ class ChromeAssistService : AccessibilityService() {
                     val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
                     // A text-only gate misses image posts and cards with split accessibility labels.
-                    val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
+                    val result = try {
+                        withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
+                            ?: CaptureFailure(ScreenshotLimit.TIMEOUT)
+                    } catch (_: SecurityException) {
+                        incomplete = true
+                        lastLimit = ScreenshotLimit.DENIED
+                        log.record("capture_unavailable", "page=$page; reason=DENIED")
+                        break@queries
+                    }
+                    val capture = result as? XCaptureEvidence
+                    val limit = (result as? CaptureFailure)?.limit
                     val screenshot = capture?.uri
                     log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
                     if (screenshot != null) capturedScreens++
                     else {
                         incomplete = true
-                        log.record("capture_unavailable", "page=" + page + "; screenshot failed or timed out")
+                        lastLimit = limit
+                        log.record("capture_unavailable", "page=$page; reason=$limit")
                     }
                     if (!xResearchActive || token != xResearchToken ||
                         xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
@@ -554,7 +568,7 @@ class ChromeAssistService : AccessibilityService() {
                     memory.record("x.com", query, "read-results", "", before.take(80),
                         "unknown",
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
-                    message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
+                    message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${limit?.label ?: "保存"}、候補 $saved 件"
                     if (page < 5) {
                         if (!xResearchActive || token != xResearchToken ||
                             xResultDestination(query) != XSearchEvidence.Destination.RESULTS) break
@@ -574,7 +588,8 @@ class ChromeAssistService : AccessibilityService() {
                     message?.text = if (capturedScreens > 0 && !incomplete) {
                          "調査未完了（画面証拠は保存済み・画像内容は未検証）: " + xResearchMemory.summaryAll(terms)
                     } else {
-                        "調査未完了: 証拠保存・関連性検証が不足しています。保存済み画面 $capturedScreens 件"
+                        "調査未完了: 証拠保存・関連性検証が不足しています。保存済み画面 $capturedScreens 件" +
+                            (lastLimit?.let { "。直近のスクショ失敗理由：${it.label}" } ?: "")
                     }
                 }
             } catch (e: java.util.concurrent.CancellationException) {
