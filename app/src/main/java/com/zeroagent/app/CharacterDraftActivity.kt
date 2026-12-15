@@ -83,8 +83,9 @@ class CharacterDraftActivity : Activity() {
             LocalSettings(this).put("seaartActionLog", "")
             notify("操作ログをクリアしました")
         })
-        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。" +
-            (manualGuide ?: "照合できない場合は手動で保存・選択してください。")))
+        body.addView(label("").apply {
+            showSeaArtStatus(LocalSettings(this@CharacterDraftActivity).get("seaartPendingState", "未開始"), manualGuide)
+        })
         val handoff = LocalSettings(this)
         if (handoff.get("seaartPendingState") == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
@@ -131,7 +132,7 @@ class CharacterDraftActivity : Activity() {
             scope.launch {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
                 val guide = manualImportHandoff(result.status)
-                notify(guide ?: when (result.status) {
+                notify(if (guide != null) "SeaArt操作状態の案内に沿って保存先と4枚をご確認ください" else when (result.status) {
                     "imported" -> "投稿待ちに登録: " + result.detail
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
                     "not_found" -> "条件に合うSeaArt画像がまだありません"
@@ -259,4 +260,9 @@ class CharacterDraftActivity : Activity() {
             }
         } catch (e: Exception) { notify("画像保存失敗: " + e.message.orEmpty().take(100)) }
     }
+}
+
+internal fun TextView.showSeaArtStatus(state: String, manualGuide: String?) {
+    text = "SeaArt操作状態: $state。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。" +
+        (manualGuide ?: "照合できない場合は手動で保存・選択してください。")
 }
