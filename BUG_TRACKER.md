@@ -115,3 +115,8 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### D07 部分調査（main 33a5be554fe5550067cf6104e6a4501e98116140、Android Build #49262516799 成功）
+- CharacterDraftStore.kt の 6f0a7e0 は配列内に文字列 id、数値 created_at、文字列 status を保存し、画像添付時は image_path のみ。f34e5f8 で seaart_model / seaart_lora と lora_hint の提案、af93bbd で image_paths を追加。旧行の補完・変換は行わない。
+- 合成した旧2世代の設定編集・再読込みは従来から通過。未対応のオブジェクトを空配列扱いして追加できる問題を再現。ファイル不在と読込み失敗を区別し、余分なルートや不正な行も書込み前に拒否。
+- LegacyDraftJsonTest 3件をストア部分の単独JVMで確認（org.json と Android JSON 移植版）。実機・計装・画像追加・同時更新はこの試験の対象外。JSONパーサーの寛容な構文や同じ必須項目を持つ未知形式すべての検出は保証しない。D03/D04 #110 は未統合。

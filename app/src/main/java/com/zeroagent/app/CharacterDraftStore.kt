@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,20 +14,52 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 
 /** A local staging queue. No automated public posting or unverified SeaArt API calls. */
-class CharacterDraftStore(private val context: Context) {
-    private val dir = File(context.filesDir, "character_drafts").apply { mkdirs() }
+class CharacterDraftStore internal constructor(
+    filesDir: File,
+    private val openImage: (Uri) -> java.io.InputStream?
+) {
+    constructor(context: Context) : this(context.filesDir, { context.contentResolver.openInputStream(it) })
+
+    private val dir = File(filesDir, "character_drafts").apply { mkdirs() }
     private val manifest = File(dir, "drafts.json")
-    private fun all(): JSONArray = runCatching { JSONArray(manifest.readText()) }.getOrDefault(JSONArray())
-    @Synchronized fun list(): JSONArray = all()
+    // Only a missing file starts a new queue. All historical writers set these three fields.
+    private fun all(): JSONArray? {
+        val source = try {
+            java.nio.file.Files.readAllBytes(manifest.toPath()).decodeToString(throwOnInvalidSequence = true)
+        } catch (_: java.nio.file.NoSuchFileException) {
+            return JSONArray()
+        } catch (_: java.io.IOException) {
+            return null
+        } catch (_: SecurityException) {
+            return null
+        }
+        return try {
+            if ('\u0000' in source) return null
+            val parser = JSONTokener(source)
+            val rows = parser.nextValue() as? JSONArray ?: return null
+            if (parser.nextClean() != '\u0000') return null
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: return null
+                if (row.opt("id") !is String || row.opt("created_at") !is Number ||
+                    row.opt("status") !is String) return null
+            }
+            rows
+        } catch (_: org.json.JSONException) {
+            null
+        }
+    }
+
+    @Synchronized fun list(): JSONArray = all() ?: JSONArray()
     @Synchronized fun add(draft: JSONObject): String {
+        val rows = checkNotNull(all()) { "下書きの保存形式を確認できないため追加を中止しました" }
         val id = System.currentTimeMillis().toString()
         draft.put("id", id).put("status", "awaiting_image").put("created_at", System.currentTimeMillis())
-        val rows = all().put(draft)
+        rows.put(draft)
         manifest.writeText(rows.toString(2))
         return id
     }
     @Synchronized fun updateGenerationSettings(id: String, model: String, lora: String): Boolean {
-        val rows = all()
+        val rows = all() ?: return false
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             if (row.optString("id") != id) continue
@@ -38,13 +71,13 @@ class CharacterDraftStore(private val context: Context) {
         return false
     }
     @Synchronized fun attachImage(id: String, uri: Uri): Boolean {
-        val rows = all()
+        val rows = all() ?: return false
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             if (row.optString("id") != id) continue
             val sequence = row.optJSONArray("image_paths")?.length() ?: 0
             val dest = File(dir, "draft_${id}_${sequence + 1}.img")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            openImage(uri)?.use { input ->
                 dest.outputStream().use { output -> input.copyTo(output) }
             } ?: return false
             require(dest.length() in 8L..20_000_000L) { "Invalid image size" }
