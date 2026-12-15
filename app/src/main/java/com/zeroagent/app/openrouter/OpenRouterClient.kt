@@ -11,8 +11,7 @@ import org.json.JSONObject
 
 data class OpenRouterModel(val id: String, val name: String)
 
-class OpenRouterClient {
-    private val client = OkHttpClient()
+class OpenRouterClient(private val client: OkHttpClient = OkHttpClient()) {
 
     suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
@@ -67,4 +66,23 @@ class OpenRouterClient {
             JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
         }
     }
+}
+
+internal suspend fun OpenRouterClient.requestInitialPlan(
+    apiKey: String,
+    model: String,
+    objective: String,
+    reasoning: String,
+    onReady: (String) -> Unit
+): String {
+    val plan = try {
+        createPlan(apiKey, model, objective, reasoning)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // MainActivity persists result as lastPlan. Keep errors out of that state.
+        return "FAILED"
+    }
+    onReady(plan)
+    return "PLAN READY"
 }
