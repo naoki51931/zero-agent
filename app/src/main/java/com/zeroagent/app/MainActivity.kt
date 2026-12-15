@@ -333,7 +333,17 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
                 Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
+                    scope.launch {
+                        status = "PLANNING"
+                        status = openRouter.requestInitialPlan(apiKey, model, objective, reasoning) { plan ->
+                            result = plan
+                            planTitle = titleFromPlan(plan, objective)
+                            guideSteps = stepsFromPlan(plan)
+                            planExpanded = true
+                            guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                            browserOpen = true
+                        }
+                    }
                 }) { Text("企画生成・拡散案を作る") }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
