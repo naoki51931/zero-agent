@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.zeroagent.app.openrouter.InitialPlanResponse
 import com.zeroagent.app.openrouter.OpenRouterClient
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
@@ -48,6 +49,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var reasoning by remember { mutableStateOf(settings.get("reasoning", "high")) }
     var reasoningMenu by remember { mutableStateOf(false) }
     var objective by remember { mutableStateOf(settings.get("objective", "オリジナルコンテンツを企画し、必要な制作物と配布先を決め、各サービスで実行可能な行動計画を作る")) }
+    var initialPlanError by remember { mutableStateOf("") }
     var result by remember { mutableStateOf(settings.get("lastPlan", "")) }
     var planTitle by remember { mutableStateOf(settings.get("lastPlanTitle", "")) }
     var planExpanded by remember { mutableStateOf(false) }
@@ -333,8 +335,31 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
                 Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
+                    scope.launch {
+                        status = "PLANNING"
+                        initialPlanError = ""
+                        when (val plan = openRouter.createInitialPlan(apiKey, model, objective, reasoning)) {
+                            is InitialPlanResponse.Ready -> {
+                                result = plan.text
+                                planTitle = titleFromPlan(result, objective)
+                                guideSteps = stepsFromPlan(result)
+                                planExpanded = true
+                                status = "PLAN READY"
+                                guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                                browserOpen = true
+                            }
+                            InitialPlanResponse.Truncated -> {
+                                status = "FAILED"
+                                initialPlanError = "出力がトークン上限に達したため、企画は未完成です。途中の内容は保存していません。"
+                            }
+                            InitialPlanResponse.Invalid -> {
+                                status = "FAILED"
+                                initialPlanError = "企画を取得できませんでした。"
+                            }
+                        }
+                    }
                 }) { Text("企画生成・拡散案を作る") }
+                if (initialPlanError.isNotEmpty()) Text(initialPlanError, color = MaterialTheme.colorScheme.error)
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
