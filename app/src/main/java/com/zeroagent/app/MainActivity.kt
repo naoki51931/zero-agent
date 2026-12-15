@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.zeroagent.app.openrouter.CatalogLoads
+import com.zeroagent.app.openrouter.Evidence
 import com.zeroagent.app.openrouter.OpenRouterClient
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
@@ -43,6 +45,13 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var providerMenu by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<OpenRouterModel>>(emptyList()) }
     var model by remember { mutableStateOf(settings.get("model", "")) }
+    val loads = remember { CatalogLoads() }
+    var evidence by remember { mutableStateOf<Evidence?>(null) }
+    fun selectModel(id: String) {
+        loads.selectionChanged()
+        evidence = null
+        model = id
+    }
     var modelMenu by remember { mutableStateOf(false) }
     var modelLoadMessage by remember { mutableStateOf("モデル一覧を読み込んでいます…") }
     var reasoning by remember { mutableStateOf(settings.get("reasoning", "high")) }
@@ -196,7 +205,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 SettingsBackup.restore(context, uri, backupPassword, settings)
                 apiKey = settings.get("apiKey")
                 objective = settings.get("objective")
-                model = settings.get("model")
+                selectModel(settings.get("model"))
                 provider = settings.get("provider", "OpenAI")
                 reasoning = settings.get("reasoning", "high")
                 mode = settings.get("mode", "HYBRID")
@@ -213,17 +222,28 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
 
-    suspend fun loadModels() {
+    suspend fun loadModels(manual: Boolean = false) {
+        val request = loads.begin(model, manual)
+        evidence = null
         status = "MODELS LOADING"
         modelLoadMessage = "OpenRouterからモデル一覧を取得中…"
-        try {
-            val loaded = openRouter.fetchModels(apiKey)
-            models = loaded
-            modelLoadMessage = "${loaded.size}件のモデルを取得しました"
-            status = "READY"
-        } catch (e: Exception) {
-            modelLoadMessage = e.message ?: "モデル取得エラー"
-            status = "FAILED"
+        val result = try {
+            openRouter.fetchModels(apiKey, request)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        loads.finish(request, model, result) { catalog, notice ->
+            evidence = notice
+            if (catalog == null) {
+                modelLoadMessage = "モデル一覧を取得できませんでした"
+                status = "FAILED"
+            } else {
+                models = catalog.models
+                modelLoadMessage = "${models.size}件のモデルを取得しました"
+                status = "READY"
+            }
         }
     }
 
@@ -307,22 +327,26 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 HorizontalDivider()
                 Text("OpenRouter AI", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
+                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { loadModels(manual = true) } }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (status == "MODELS LOADING") "取得中…" else "最新モデル一覧を再取得")
                 }
                 Text(modelLoadMessage, style = MaterialTheme.typography.bodySmall)
+                evidence?.let {
+                    Text("選択中IDの掲載状況（今回の一覧）　${it.listing.label}")
+                    Text("画像入力（一覧情報）　${it.image.label}")
+                }
 
                 ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
                     OutlinedTextField(value = provider, onValueChange = {}, readOnly = true, label = { Text("AI系統") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
-                        providers.forEach { p -> DropdownMenuItem(text = { Text(p) }, onClick = { provider = p; model = ""; providerMenu = false }) }
+                        providers.forEach { p -> DropdownMenuItem(text = { Text(p) }, onClick = { provider = p; selectModel(""); providerMenu = false }) }
                     }
                 }
 
                 ExposedDropdownMenuBox(expanded = modelMenu, onExpandedChange = { if (filteredModels.isNotEmpty()) modelMenu = !modelMenu }) {
                     OutlinedTextField(value = model.ifBlank { if (models.isEmpty()) "モデル一覧を取得中" else if (filteredModels.isEmpty()) "該当モデルなし" else "モデルを選択" }, onValueChange = {}, readOnly = true, label = { Text("モデル (${filteredModels.size})") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modelMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                        filteredModels.forEach { m -> DropdownMenuItem(text = { Text("${m.name}\n${m.id}") }, onClick = { model = m.id; modelMenu = false }) }
+                        filteredModels.forEach { m -> DropdownMenuItem(text = { Text("${m.name}\n${m.id}") }, onClick = { selectModel(m.id); modelMenu = false }) }
                     }
                 }
 
