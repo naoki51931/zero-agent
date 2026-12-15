@@ -55,3 +55,7 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+## U02 手動照合の表示を変更するとき（#139）
+- CharacterDraftActivity の手動照合では SeaArtDownloadImporter.Result を ManualImportMessage.kt で固定文言に変換する。detail は例外やコピー名を含む。未知の status もそのまま表示・記録しない。
+- main 33a5be55 の scanOnce では attachImage 成功後だけ image_saved / imported に進む。1枚保存と4枚完了を区別し、予約の残存から成否を推定しない。ManualImportMessageTest は合成結果の表示試験で、SAF の実操作は含まない。
