@@ -58,3 +58,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 ## L05 初回企画の回帰確認
 MainActivity の初回ボタン → OpenRouterClient.startPlan → InitialPlan のみ。既定の読み取り10秒を全体の上限にも使い、途中で更新しない。InitialPlanTest で期限直前の成功、期限時の取消、遅延到着、手動停止、固定エラー表示を確認する。例外本文やHTTP本文を画面・ログへ渡さない。#128 の操作提案・達成判定用ゲートとは別経路。
+
+### L05 期限の訂正（#138）
+直前の「読み取り10秒を全体の上限にも使う」は撤回。OkHttp 4.12.0 の readTimeout は各読み取り10秒のまま。初回企画は同じ非ストリーミング chat/completions の OkHttpOpenRouterActionTransport.callTimeout と同じ20秒を独立した上限とし、途中受信でリセットしない。既存の操作系には変更を加えない。偽時計で受信間隔・総時間を分け、enqueue 前の停止でも送信・結果反映がないことを確認する。

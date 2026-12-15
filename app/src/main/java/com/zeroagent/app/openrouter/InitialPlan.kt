@@ -22,7 +22,7 @@ internal sealed interface PlanResult {
     }
 }
 
-private fun planClient() = OkHttpClient.Builder()
+internal fun planClient() = OkHttpClient.Builder()
     .retryOnConnectionFailure(false)
     .followRedirects(false)
     .followSslRedirects(false)
@@ -37,8 +37,9 @@ internal class InitialPlan(
     private val transport: Call.Factory = planClient(),
     private val now: () -> Long = System::nanoTime
 ) {
-    // Use the existing OkHttp default read limit as a single total budget.
-    private val limitMs = 10_000L
+    // Same total budget as OkHttpOpenRouterActionTransport for chat/completions.
+    // OkHttp still enforces its separate default 10s timeout on each read.
+    private val limitMs = 20_000L
 
     suspend fun run(request: () -> Request): PlanResult {
         val start = now()
@@ -53,13 +54,14 @@ internal class InitialPlan(
                     if (!pending.isActive) return@suspendCancellableCoroutine
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
-                            pending.resume(failure(e))
+                            if (pending.isActive) pending.resume(failure(e))
                         }
 
                         override fun onResponse(call: Call, response: Response) {
                             val reply = try {
                                 response.use {
                                     if (!pending.isActive) return
+                                    if (it.code == 408) return@use PlanResult.Error.TIMEOUT
                                     if (!it.isSuccessful) return@use PlanResult.Error.FAILED
                                     val content = planContent(it.body?.string().orEmpty())
                                     if (content.isBlank()) PlanResult.Error.FAILED else PlanResult.Success(content)
