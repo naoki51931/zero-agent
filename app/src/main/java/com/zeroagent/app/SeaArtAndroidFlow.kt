@@ -28,9 +28,17 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         settings.put("seaartActionLog", (old + time + " " + message + "\n").takeLast(12000))
     }
 
+    private fun checkFolder(): Boolean {
+        val access = SeaArtFolder.access(service, settings.get(SeaArtFolder.KEY))
+        if (access == FolderAccess.READY) return true
+        settings.putAllDurably("seaartLastError" to access.message, "seaartPendingState" to "folder_required")
+        return false
+    }
+
     suspend fun advance() {
         var state = settings.get("seaartPendingState")
-        if (state.isBlank()) return
+        if (state.isBlank() || state.startsWith("copy_") || state in setOf(SeaArtImportPolicy.READY,
+                SeaArtImportPolicy.BLOCKED, LOCAL_PENDING, LOCAL_SAVED, "folder_required", "download_requested")) return
         val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
         if (since <= 0 || System.currentTimeMillis() - since > 15 * 60_000L) {
             if (state in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
@@ -698,6 +706,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         return
                     }
                     val submitBounds = pairedBounds ?: generate?.let(::generateBounds) ?: return
+                    if (!checkFolder()) return
                     // Persist intent before dispatch: an interruption must not retry the submission.
                     val accepted = irreversibleStep.run(
                             setOf("awaiting_generate"), "generation_submission_unknown",
@@ -768,12 +777,19 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     }
                     val download = downloadButtons.singleOrNull()
                     if (download != null) {
+                        if (!checkFolder()) return
+                        val intentAt = System.currentTimeMillis().toString()
+                        val request = SeaArtFolder.request {
+                            if (it == "seaartDownloadIntentAt") intentAt else settings.get(it)
+                        }
+                        if (request.isEmpty()) return
                         val requested = assetIds("seaartRequestedAssetIds") + selectedId
                         val accepted = irreversibleStep.run(
                                 setOf("awaiting_download_detail", "awaiting_image_download_menu"),
                                 "download_intent_unknown", "download_requested",
                                 "seaartRequestedAssetIds" to requested.joinToString(","),
-                                "seaartDownloadIntentAt" to System.currentTimeMillis().toString(),
+                                "seaartDownloadIntentAt" to intentAt,
+                                "seaartDownloadRequest" to request,
                                 "seaartImportReservation" to ""
                         ) { clickOnce(download) } ?: return
                         if (accepted) trace("download action accepted; waiting for matching saved file")

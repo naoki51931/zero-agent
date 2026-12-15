@@ -37,14 +37,27 @@ class CharacterDraftStore(private val context: Context) {
         }
         return false
     }
-    @Synchronized fun attachImage(id: String, uri: Uri): Boolean {
+    fun availableSlot(id: String): Int? {
+        val rows = all()
+        val draft = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+            .singleOrNull { it.optString("id") == id } ?: return null
+        val count = draft.optJSONArray("image_paths")?.length() ?: 0
+        return count.takeUnless { File(dir, "draft_${id}_${count + 1}.img").exists() }
+    }
+
+    @Synchronized fun attachImage(id: String, uri: Uri, slot: Int? = null, verified: ByteArray? = null): Boolean {
         val rows = all()
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             if (row.optString("id") != id) continue
             val sequence = row.optJSONArray("image_paths")?.length() ?: 0
             val dest = File(dir, "draft_${id}_${sequence + 1}.img")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            if (slot != null && slot != sequence) return false
+            if (verified != null) {
+                java.nio.file.Files.write(dest.toPath(), verified, java.nio.file.StandardOpenOption.CREATE_NEW)
+                if (!dest.readBytes().contentEquals(verified)) return false
+            } else context.contentResolver.openInputStream(uri)?.use { input ->
+                if (!dest.createNewFile()) return false
                 dest.outputStream().use { output -> input.copyTo(output) }
             } ?: return false
             require(dest.length() in 8L..20_000_000L) { "Invalid image size" }
