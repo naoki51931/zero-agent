@@ -15,6 +15,9 @@ object SeaArtDownloadImporter {
     data class Result(val status: String, val detail: String = "")
 
     private val importerMutex = Mutex()
+    internal suspend fun scanManually(context: Context, progress: ManualScanProgress): Result =
+        progress.scan(importerMutex) { scanOnce(context) }
+
     suspend fun scan(context: Context): Result = importerMutex.withLock { scanOnce(context) }
 
     private suspend fun scanOnce(context: Context): Result = withContext(Dispatchers.IO) {

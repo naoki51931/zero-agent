@@ -26,6 +26,10 @@ import org.json.JSONObject
 /** Human-reviewed SeaArt handoff; imported images stay in private app storage. */
 class CharacterDraftActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scanLabel by lazy { label("画像を照合中").apply { visibility = android.view.View.GONE } }
+    private val scanProgress = ManualScanProgress { running ->
+        scanLabel.visibility = if (running) android.view.View.VISIBLE else android.view.View.GONE
+    }
     private lateinit var body: LinearLayout
     private lateinit var store: CharacterDraftStore
     private var pendingId: String? = null
@@ -53,7 +57,11 @@ class CharacterDraftActivity : Activity() {
             }
         }
     }
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        scope.cancel()
+        scanProgress.dispose()
+        super.onDestroy()
+    }
     private fun label(value: String, size: Float = 15f) = TextView(this).apply {
         text = value; textSize = size; setTextColor(Color.BLACK); setPadding(8, 12, 8, 12)
     }
@@ -126,9 +134,10 @@ class CharacterDraftActivity : Activity() {
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             }, 102)
         })
+        body.addView(scanLabel)
         body.addView(button("SeaArtダウンロードを照合して自動取り込み") {
             scope.launch {
-                val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
+                val result = SeaArtDownloadImporter.scanManually(this@CharacterDraftActivity, scanProgress)
                 notify(when (result.status) {
                     "imported" -> "投稿待ちに登録: " + result.detail
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
