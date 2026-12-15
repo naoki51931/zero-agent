@@ -13,7 +13,10 @@ internal object XImageAssociationGuard {
         fun overlaps(other: Box) = left < other.right && right > other.left && top < other.bottom && bottom > other.top
     }
     data class Anchor(val postId: String, val mediaHash: String, val card: Box, val media: Box)
-    data class Frame(val windowId: Int, val rotation: Int, val viewport: Box, val anchors: List<Anchor>)
+    data class Frame(
+        val windowId: Int, val rotation: Int, val viewport: Box, val anchors: List<Anchor>,
+        val displayWidth: Int, val displayHeight: Int, val generation: Long
+    )
 
     fun mediaHash(raw: String): String? = runCatching {
         val uri = URI(raw.trim())
@@ -28,6 +31,9 @@ internal object XImageAssociationGuard {
     fun associate(before: Frame?, after: Frame?, width: Int, height: Int): List<Anchor> {
         if (before == null || after == null || before.windowId < 0 || before.windowId != after.windowId ||
             before.rotation !in 0..3 || before.rotation != after.rotation || before.viewport != after.viewport ||
+            before.generation < 0 || before.generation != after.generation ||
+            before.displayWidth != width || before.displayHeight != height ||
+            after.displayWidth != width || after.displayHeight != height ||
             !Box(0, 0, width, height).contains(before.viewport)) return emptyList()
         // A new/missing card is evidence of potential scrolling or UI modifications during capture.
         if (before.anchors != after.anchors || before.anchors.size > 32) return emptyList()

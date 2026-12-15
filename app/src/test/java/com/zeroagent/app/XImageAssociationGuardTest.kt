@@ -11,7 +11,7 @@ class XImageAssociationGuardTest {
     private val viewport = Box(0, 60, 1000, 1740)
     private val hash = requireNotNull(XImageAssociationGuard.mediaHash("https://pbs.twimg.com/media/Example_123.png?name=small"))
     private val anchor = Anchor("123456789", hash, Box(20, 100, 960, 700), Box(60, 250, 920, 650))
-    private val frame = Frame(4, 0, viewport, listOf(anchor))
+    private val frame = Frame(4, 0, viewport, listOf(anchor), 1000, 1800, 7L)
     private fun associate(after: Frame?, before: Frame? = frame) = XImageAssociationGuard.associate(before, after, 1000, 1800)
 
     @Test fun sameObservedCardAndRegionMatches() {
@@ -49,5 +49,29 @@ class XImageAssociationGuardTest {
     @Test fun largerBitmapCannotReuseSmallerDisplayObservation() {
         assertEquals(listOf(anchor), associate(frame))
         assertEquals(emptyList<Anchor>(), XImageAssociationGuard.associate(frame, frame, 1200, 1800))
+    }
+
+    @Test fun everyStableRotationMatchesAndEveryTransitionDropsEvenAtSameSize() {
+        for (start in 0..3) {
+            val before = frame.copy(rotation = start)
+            for (end in 0..3) {
+                assertEquals(if (start == end) listOf(anchor) else emptyList(),
+                    associate(frame.copy(rotation = end), before))
+            }
+        }
+    }
+
+    @Test fun staleOrUnknownDisplayEvidenceCannotLink() {
+        val returned = frame.copy(generation = 9L)
+        assertEquals(emptyList<Anchor>(), associate(returned))
+        assertEquals(listOf(anchor), associate(returned.copy(), returned))
+        assertEquals(emptyList<Anchor>(), associate(frame.copy(displayWidth = 1100)))
+        assertEquals(emptyList<Anchor>(), associate(frame.copy(displayHeight = 1850)))
+        assertEquals(emptyList<Anchor>(), associate(frame.copy(viewport = viewport.copy(bottom = 1700))))
+        for (bad in listOf(frame.copy(windowId = -1), frame.copy(rotation = -1),
+            frame.copy(rotation = 4), frame.copy(displayWidth = 0), frame.copy(displayHeight = -1),
+            frame.copy(generation = -1L))) {
+            assertEquals(emptyList<Anchor>(), associate(bad, bad))
+        }
     }
 }
