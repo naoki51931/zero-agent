@@ -36,6 +36,20 @@ class OpenRouterClient {
     }
 
     suspend fun createPlan(apiKey: String, model: String, objective: String, reasoningEffort: String = "high"): String = withContext(Dispatchers.IO) {
+        val request = planRequest(apiKey, model, objective, reasoningEffort)
+        client.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
+            planContent(text)
+        }
+    }
+
+    private val initialPlan = InitialPlan()
+
+    internal suspend fun startPlan(apiKey: String, model: String, objective: String, reasoning: String) =
+        initialPlan.run { planRequest(apiKey, model, objective, reasoning) }
+
+    private fun planRequest(apiKey: String, model: String, objective: String, reasoningEffort: String): Request {
         require(apiKey.isNotBlank()) { "OpenRouter API key is required" }
         val system = """
             You are the central planning brain of ZERO AGENT.
@@ -54,17 +68,15 @@ class OpenRouterClient {
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", "ZERO AGENTで達成したい目的: $objective")))
             .toString()
-        val request = Request.Builder()
+        return Request.Builder()
             .url("https://openrouter.ai/api/v1/chat/completions")
             .header("Authorization", "Bearer ${apiKey.trim()}")
             .header("Content-Type", "application/json")
             .header("X-Title", "Zero Agent Android")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-        }
     }
 }
+
+internal fun planContent(text: String): String =
+    JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
