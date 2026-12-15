@@ -61,7 +61,7 @@ class CharacterDraftActivity : Activity() {
         text = value; setOnClickListener { action() }
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    private fun render() {
+    private fun render(manualGuide: String? = null) {
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
@@ -83,7 +83,9 @@ class CharacterDraftActivity : Activity() {
             LocalSettings(this).put("seaartActionLog", "")
             notify("操作ログをクリアしました")
         })
-        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
+        body.addView(label("").apply {
+            showSeaArtStatus(LocalSettings(this@CharacterDraftActivity).get("seaartPendingState", "未開始"), manualGuide)
+        })
         val handoff = LocalSettings(this)
         if (handoff.get("seaartPendingState") == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
@@ -129,15 +131,14 @@ class CharacterDraftActivity : Activity() {
         body.addView(button("SeaArtダウンロードを照合して自動取り込み") {
             scope.launch {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
-                notify(when (result.status) {
+                val guide = manualImportHandoff(result.status)
+                notify(if (guide != null) "SeaArt操作状態の案内に沿って保存先と4枚をご確認ください" else when (result.status) {
                     "imported" -> "投稿待ちに登録: " + result.detail
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
-                    "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
-                    "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
                     "not_found" -> "条件に合うSeaArt画像がまだありません"
                     else -> "照合結果: " + result.status
                 })
-                render()
+                render(guide)
             }
         })
         body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）") {
@@ -259,4 +260,9 @@ class CharacterDraftActivity : Activity() {
             }
         } catch (e: Exception) { notify("画像保存失敗: " + e.message.orEmpty().take(100)) }
     }
+}
+
+internal fun TextView.showSeaArtStatus(state: String, manualGuide: String?) {
+    text = "SeaArt操作状態: $state。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。" +
+        (manualGuide ?: "照合できない場合は手動で保存・選択してください。")
 }
