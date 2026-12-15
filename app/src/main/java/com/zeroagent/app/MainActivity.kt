@@ -230,8 +230,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     // Persist selections immediately; restore them on the next app launch.
     LaunchedEffect(mode) { settings.put("mode", mode) }
     LaunchedEffect(apiKey) { settings.put("apiKey", apiKey) }
-    LaunchedEffect(provider) { settings.put("provider", provider) }
-    LaunchedEffect(model) { settings.put("model", model) }
+    LaunchedEffect(provider, model) { settings.saveModelSelection(provider, model) }
     LaunchedEffect(reasoning) { settings.put("reasoning", reasoning) }
     LaunchedEffect(objective) { settings.put("objective", objective) }
     LaunchedEffect(result) { settings.put("lastPlan", result) }
