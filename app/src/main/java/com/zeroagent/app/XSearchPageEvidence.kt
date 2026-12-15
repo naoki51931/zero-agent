@@ -1,6 +1,8 @@
 package com.zeroagent.app
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal object XSearchPageEvidence {
@@ -28,5 +30,25 @@ internal object XSearchPageEvidence {
         } catch (_: Exception) {
             ScreenshotLimit.FAILED
         }
+    }
+
+    // A callback may have supplied an image before a timeout or a failed MediaStore update.
+    suspend inline fun <T : Any> finish(
+        limit: ScreenshotLimit?, image: T?, current: () -> Boolean, enabled: () -> Boolean,
+        record: (T) -> Unit, review: (T) -> Unit
+    ): ScreenshotLimit? {
+        currentCoroutineContext().ensureActive()
+        if (limit != null) return limit
+        if (image == null) return ScreenshotLimit.FAILED
+        if (!current()) return ScreenshotLimit.STALE
+        record(image)
+        currentCoroutineContext().ensureActive()
+        if (!current()) return ScreenshotLimit.STALE
+        if (enabled()) {
+            if (!current()) return ScreenshotLimit.STALE
+            review(image)
+        }
+        currentCoroutineContext().ensureActive()
+        return if (current()) null else ScreenshotLimit.STALE
     }
 }

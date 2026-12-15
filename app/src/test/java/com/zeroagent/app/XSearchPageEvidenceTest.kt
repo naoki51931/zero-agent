@@ -50,4 +50,44 @@ class XSearchPageEvidenceTest {
             assertEquals(4, writes)
         }
     }
+
+    @Test fun onlyCurrentSuccessfulOptInCallsFakeReviewer() = runBlocking {
+        for (failure in listOf(null) + ScreenshotLimit.values().toList()) {
+            for (enabled in listOf(false, true)) {
+                val calls = mutableListOf<String>()
+                val result = XSearchPageEvidence.finish(failure, Unit, { true }, { enabled },
+                    record = { calls.add("local") }, review = { calls.add("fakeNetwork") })
+                assertEquals(failure, result)
+                val expected = when {
+                    failure != null -> emptyList()
+                    enabled -> listOf("local", "fakeNetwork")
+                    else -> listOf("local")
+                }
+                assertEquals(expected, calls)
+            }
+        }
+    }
+
+    @Test fun missingImageStopAndChangedObservationNeverCallReviewer() = runBlocking {
+        var active = true
+        var reviews = 0
+        suspend fun finish(image: Unit?, record: () -> Unit) =
+            XSearchPageEvidence.finish(image = image, limit = null, current = { active },
+                enabled = { true }, record = { record() }, review = { reviews++ })
+        assertEquals(ScreenshotLimit.FAILED, finish(null) { fail() })
+        assertEquals(ScreenshotLimit.STALE, finish(Unit) { active = false })
+        assertEquals(ScreenshotLimit.STALE, finish(Unit) { fail() })
+        assertEquals(0, reviews)
+    }
+
+    @Test fun cancellationDuringLocalWriteStopsBeforeFakeNetwork() = runBlocking {
+        var reviews = 0
+        val job = launch {
+            XSearchPageEvidence.finish(null, Unit, { true }, { true },
+                record = { cancel() }, review = { reviews++ })
+        }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(0, reviews)
+    }
 }
