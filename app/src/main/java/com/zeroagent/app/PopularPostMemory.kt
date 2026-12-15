@@ -39,19 +39,17 @@ class PopularPostMemory(context: Context) {
     @Synchronized
     internal fun saveVerified(records: List<XPostRecordEvidence.Record>): VerifiedWrite {
         if (records.isEmpty()) return VerifiedWrite()
-        val existing = read().associateBy { it.id }.toMutableMap()
+        val existing = read(strict = true).associateBy { it.id }.toMutableMap()
         var added = 0
-        var updated = 0
         val now = System.currentTimeMillis()
         for (row in XPostRecordEvidence.deduplicate(records)) {
-            val old = existing[row.status.id]
-            if (old != null && old.url == row.status.url && old.text == row.content &&
-                old.author == row.status.author && old.likes == row.likes) continue
-            if (old == null) added++ else updated++
+            if (existing.size >= maxPosts) break
+            if (row.status.id in existing) continue
             existing[row.status.id] = Post(row.status.id, row.status.url, row.status.author, row.content, row.likes, now)
+            added++
         }
-        if (added + updated > 0) persist(existing.values.sortedByDescending { it.collectedAt }.take(maxPosts))
-        return VerifiedWrite(added, updated)
+        if (added > 0) persist(existing.values.sortedByDescending { it.collectedAt }, atomicOnly = true)
+        return VerifiedWrite(added)
     }
 
     @Synchronized
@@ -78,8 +76,8 @@ class PopularPostMemory(context: Context) {
             uri.pathSegments.last() == id
     } catch (_: Exception) { false }
 
-    private fun read(): List<Post> = try {
-        val arr = JSONArray(file.readText())
+    private fun read(strict: Boolean = false): List<Post> = try {
+        val arr = if (!file.exists()) JSONArray() else JSONArray(file.readText())
         (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val id = o.optString("id")
@@ -87,10 +85,15 @@ class PopularPostMemory(context: Context) {
             if (!isPublicStatusUrl(url, id)) return@mapNotNull null
             Post(id, url, o.optString("author"), o.optString("text"),
                 o.optLong("likes").coerceAtLeast(0), o.optLong("collectedAt"))
+        }.also { rows ->
+            if (strict) check(rows.distinctBy { it.id }.size == arr.length())
         }
-    } catch (_: Exception) { emptyList() }
+    } catch (e: Exception) {
+        if (strict) throw e
+        emptyList()
+    }
 
-    private fun persist(posts: List<Post>) {
+    private fun persist(posts: List<Post>, atomicOnly: Boolean = false) {
         val arr = JSONArray()
         posts.forEach { p ->
             arr.put(JSONObject().put("id", p.id).put("url", p.url)
@@ -100,6 +103,7 @@ class PopularPostMemory(context: Context) {
         val temp = File(file.parentFile, file.name + ".tmp")
         temp.writeText(arr.toString())
         if (!temp.renameTo(file)) {
+            check(!atomicOnly)
             file.writeText(arr.toString())
             temp.delete()
         }
