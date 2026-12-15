@@ -80,6 +80,7 @@ class SeaArtProcessStopTest {
                 assertTrue(prefs.putAllDurably(state to accepted))
                 assertEquals("permission_needed", scan())
             }
+            println("T07 ${args.getString("t07Case")} state=$unknown retry=null scan=not_pending")
             File(ctx.filesDir, "$token.done").writeText("$pid calls=1 retries=0 importer=not_pending")
         }
     }
