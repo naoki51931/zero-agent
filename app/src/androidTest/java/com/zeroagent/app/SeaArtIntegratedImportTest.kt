@@ -51,6 +51,7 @@ class SeaArtIntegratedImportTest {
         var writes = 0
         var failClose = false
         var loseOnCreate = false
+        var numberedSibling = false
         var existing = false
         var name = ""
         var bytes = ByteArrayOutputStream().also {
@@ -68,6 +69,7 @@ class SeaArtIntegratedImportTest {
                 times.forEachIndexed { i, time ->
                     addRow(arrayOf(if (i == 0) "source" else "duplicate", "image.png", "image/png", time, bytes.size))
                 }
+                if (numberedSibling) addRow(arrayOf("other", "image (1).png", "image/png", 199L, 800))
                 if (existing) addRow(arrayOf("old", "post_seaart_${id}_1_200.png", "image/png", 202, 90))
                 if (name.isNotEmpty()) addRow(arrayOf("target", name, "image/png", 202, saved.size()))
             }
@@ -211,8 +213,14 @@ class SeaArtIntegratedImportTest {
         val result = runBlocking {
             SeaArtDownloadImporter.scanWith(fixture.context, listing, manualRequest = fixture.request)
         }
-        assertEquals(1, queries)
         assertEquals(status, result.status)
+        if (status == "ambiguous") {
+            assertEquals("copy_failed", fixture.scan(manual = fixture.request))
+            assertEquals(0, fixture.queries)
+            assertEquals(0, fixture.creates)
+            assertEquals(0, fixture.writes)
+        }
+        assertEquals(1, queries)
         assertEquals(if (status == "not_found") Guard.REQUEST else Policy.BLOCKED, fixture.state)
         assertEquals(fixture.request, fixture.get(Policy.RECORD))
         assertEquals("0", fixture.get("seaartImagesInRound"))
@@ -239,15 +247,53 @@ class SeaArtIntegratedImportTest {
         checkHeld("not_found", "image (1).png" to null)
     }
 
-    @Test fun refreshedOldOriginalIsStillSelectableOn159() {
-        // Characterize the gap before any input. Revisit when a rename veto is integrated.
+    @Test fun refreshedOriginalAndNumberedSiblingBlockBeforeInput() {
+        val original = "image.png" to 202L
+        val numbered = "image (1).png" to 201L
+        checkHeld("ambiguous", numbered, original)
+        checkHeld("ambiguous", original, numbered)
+        checkHeld("ambiguous", original, "image(2).png" to null)
+        checkHeld("ambiguous", "image（1）.png" to 199L, original)
         MatrixCursor(arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE)).use { rows ->
             rows.addRow(arrayOf("new", "image (1).png", "image/png", 201L, 800))
             rows.addRow(arrayOf("old", "image.png", "image/png", 202L, 800))
             val selected = SeaArtDownloadRows.select(rows, "image.png", 200L, emptySet(), 203L)
-            assertEquals("matched", selected.status)
-            assertEquals("old", selected.documentId)
+            assertEquals("ambiguous", selected.status)
+            assertNull(selected.documentId)
+        }
+    }
+
+    @Test fun otherJobAndReservationsStopBeforeListing() {
+        with(Fixture()) {
+            assertEquals("copy_failed", scan(manual = request + "-other"))
+            assertEquals(0, queries)
+            assertEquals(Guard.REQUEST, state)
+            assertTrue(LocalSettings(context).putAllDurably("seaartImportReservation" to "prior"))
+            assertEquals(Guard.STARTED, scan(manual = request))
+            assertEquals("prior", get("seaartImportReservation"))
+            assertEquals(0, queries)
+            assertEquals(0, creates)
+            assertEquals(0, writes)
+        }
+    }
+
+    @Test fun recoveryProofCannotOverrideSiblingInOriginalTree() {
+        with(Fixture()) {
+            failQuery = 2
+            assertEquals("permission_needed", scan())
+            val token = proof
+            assertTrue(token.isNotEmpty())
+            assertFalse(pick(tree + "other"))
+            assertTrue(pick(tree))
+            numberedSibling = true
+            assertEquals("ambiguous", scan(token))
+            numberedSibling = false
+            assertEquals("copy_failed", scan(token))
+            assertEquals(Policy.BLOCKED, state)
+            assertEquals(0, creates)
+            assertEquals(0, writes)
+            assertEquals("0", get("seaartImagesInRound"))
         }
     }
 }

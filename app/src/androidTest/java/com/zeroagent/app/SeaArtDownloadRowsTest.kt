@@ -45,4 +45,23 @@ class SeaArtDownloadRowsTest {
             assertNull(match.documentId)
         }
     }
+
+    @Test fun onlyNumberedSiblingsVetoAnOtherwiseExactMatch() {
+        val expected = "a+b.v2.png"
+        fun against(other: String) = MatrixCursor(arrayOf(Document.COLUMN_DOCUMENT_ID,
+            Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE,
+            Document.COLUMN_LAST_MODIFIED)).use { rows ->
+            rows.addRow(arrayOf("original", expected, "image/png", 800, 101L))
+            rows.addRow(arrayOf("other", other, "image/png", 800, 102L))
+            SeaArtDownloadRows.select(rows, expected, 100L, emptySet(), 200L)
+        }
+        for (other in listOf("a+b.v2 (1).png", "A+B.V2(12) (2).PNG", "a+b.v2（3）.png")) {
+            val match = against(other)
+            assertEquals(other, "ambiguous", match.status)
+            assertNull(match.documentId)
+        }
+        for (other in listOf("a+b.v20 (1).png", "a+b.v2.preview.png", "a+b.v2 (draft).png",
+                "a+b.v2 (1).jpg", "aaabXv2 (1).png", "a+b.v2 (1).png.tmp"))
+            assertEquals(other, "original", against(other).documentId)
+    }
 }

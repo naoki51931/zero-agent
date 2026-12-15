@@ -14,6 +14,11 @@ internal object SeaArtDownloadRows {
             lower.substringAfterLast('.', "") !in setOf("png", "jpg", "jpeg", "webp"))
             return Match("not_found")
 
+        // A numbered sibling can veto an exact match, never identify a download.
+        val stem = Regex.escape(expected.substringBeforeLast('.'))
+        val extension = Regex.escape(expected.substringAfterLast('.'))
+        val sibling = Regex("""$stem(?:\s*(?:\([0-9]+\)|（[0-9]+）))+\.$extension""", RegexOption.IGNORE_CASE)
+        var hasSibling = false
         val id = rows.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
         val name = rows.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
         val mime = rows.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
@@ -23,7 +28,10 @@ internal object SeaArtDownloadRows {
         var result = Match("not_found")
         while (rows.moveToNext()) {
             val actual = rows.getString(name) ?: continue
-            if (actual != expected) continue
+            if (actual != expected) {
+                if (!hasSibling && sibling.matches(actual)) hasSibling = true
+                continue
+            }
             // Count same-name rows before filtering stale or incomplete metadata.
             if (found) return Match("ambiguous")
             found = true
@@ -39,6 +47,7 @@ internal object SeaArtDownloadRows {
             val documentId = rows.getString(id)
             if (!documentId.isNullOrBlank()) result = Match("matched", documentId)
         }
+        if (hasSibling && result.documentId != null) return Match("ambiguous")
         return result
     }
 }

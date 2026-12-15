@@ -71,7 +71,7 @@ object SeaArtDownloadImporter {
                         if (e is Rejected) {
                             val message = when (e.reason) {
                                 "missing_timestamp" -> "更新日時が不明です。今回の画像と確認できないため保留しました"
-                                "ambiguous" -> "同名の候補が複数あります。取り込みを保留しました"
+                                "ambiguous" -> "同名の重複または保存名変更の疑いがあります。取り込みを保留しました"
                                 else -> Guard.CONFLICT
                             }
                             synchronized(this@SeaArtDownloadImporter) {
