@@ -55,3 +55,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+## L06 初回企画の応答
+- [OpenRouter公式仕様](https://openrouter.ai/docs/api/reference/overview)の正規化済み choices[0].finish_reason を見る。native_finish_reason や本文の末尾から推定しない。length では固定案内だけを出し、企画更新・自動続行・再送をしない。モデルと予算、SeaArtの1セット4枚固定を維持する。
