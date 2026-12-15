@@ -188,4 +188,66 @@ class SeaArtIntegratedImportTest {
             }
         }
     }
+
+    private fun checkHeld(status: String, vararg rows: Pair<String, Long?>) {
+        val fixture = Fixture()
+        var queries = 0
+        val listing = object : SeaArtDocuments {
+            override fun access(tree: String) = FolderAccess.READY
+            override fun query(children: Uri, columns: Array<String>): MatrixCursor {
+                queries++
+                return MatrixCursor(columns).apply {
+                    rows.forEachIndexed { index, (name, time) ->
+                        addRow(arrayOf("doc-$index", name, "image/png", time, 800))
+                    }
+                }
+            }
+            // AssertionError escapes the importer's Exception handler.
+            override fun input(uri: Uri): Nothing = throw AssertionError("unexpected read")
+            override fun create(parent: Uri, mime: String, name: String): Nothing =
+                throw AssertionError("unexpected create")
+            override fun output(uri: Uri): Nothing = throw AssertionError("unexpected write")
+        }
+        val result = runBlocking {
+            SeaArtDownloadImporter.scanWith(fixture.context, listing, manualRequest = fixture.request)
+        }
+        assertEquals(1, queries)
+        assertEquals(status, result.status)
+        assertEquals(if (status == "not_found") Guard.REQUEST else Policy.BLOCKED, fixture.state)
+        assertEquals(fixture.request, fixture.get(Policy.RECORD))
+        assertEquals("0", fixture.get("seaartImagesInRound"))
+        for (key in listOf("ImportedNames", "PostCopyUris", "ImportReservation", "CopyProof", "XHandoffReady"))
+            assertEquals(key, "", fixture.get("seaart$key"))
+    }
+
+    @Test fun staleOriginalAndFreshNumberedDownloadInEitherOrder() {
+        val old = "image.png" to 199L
+        val numbered = "image (1).png" to 201L
+        checkHeld("copy_failed", old, numbered)
+        checkHeld("copy_failed", numbered, old)
+    }
+
+    @Test fun renamedOnlyCannotIdentifyTheRequestedAsset() {
+        checkHeld("not_found", "image (1).png" to 201L)
+        checkHeld("not_found", "other.png" to 201L)
+    }
+
+    @Test fun duplicateOriginalsAndUndatedRowsWithRenames() {
+        val numbered = "image (1).png" to 201L
+        checkHeld("ambiguous", "image.png" to 199L, numbered, "image.png" to 202L)
+        checkHeld("missing_timestamp", numbered, "image.png" to null)
+        checkHeld("not_found", "image (1).png" to null)
+    }
+
+    @Test fun refreshedOldOriginalIsStillSelectableOn159() {
+        // Characterize the gap before any input. Revisit when a rename veto is integrated.
+        MatrixCursor(arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE)).use { rows ->
+            rows.addRow(arrayOf("new", "image (1).png", "image/png", 201L, 800))
+            rows.addRow(arrayOf("old", "image.png", "image/png", 202L, 800))
+            val selected = SeaArtDownloadRows.select(rows, "image.png", 200L, emptySet(), 203L)
+            assertEquals("matched", selected.status)
+            assertEquals("old", selected.documentId)
+        }
+    }
 }
