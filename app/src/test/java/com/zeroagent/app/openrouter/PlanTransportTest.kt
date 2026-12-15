@@ -1,5 +1,6 @@
 package com.zeroagent.app.openrouter
 
+import com.zeroagent.app.InitialPlanState
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicInteger
@@ -54,15 +55,21 @@ class PlanTransportTest {
 
         var saved = "previous"
         val accepted = mutableListOf<String>()
-        val status = async {
-            client.requestInitialPlan("fake", "fake/model", "test", "high") {
-                saved = it
-                accepted.add(it)
+        val state = InitialPlanState()
+        var status = ""
+        val task = async {
+            state.runRequest {
+                status = client.requestInitialPlan("fake", "fake/model", "test", "high") {
+                    saved = it
+                    accepted.add(it)
+                }
             }
         }
         if (scenario == Scenario.DELAY || scenario == Scenario.LENGTH) {
             try {
                 withTimeout(5000) { reading.await() }
+                assertEquals(true, state.waiting)
+                state.runRequest { error("duplicate") }
                 assertEquals("previous", saved)
                 assertEquals(emptyList<String>(), accepted)
             } finally {
@@ -70,7 +77,9 @@ class PlanTransportTest {
             }
         }
         val success = scenario == Scenario.DELAY
-        assertEquals(if (success) "PLAN READY" else "FAILED", status.await())
+        task.await()
+        assertEquals(false, state.waiting)
+        assertEquals(if (success) "PLAN READY" else "FAILED", status)
         assertEquals(1, calls.get())
         assertEquals(if (success) "complete" else "previous", saved)
         assertEquals(if (success) listOf("complete") else emptyList<String>(), accepted)
