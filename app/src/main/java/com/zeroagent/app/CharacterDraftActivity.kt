@@ -43,8 +43,20 @@ class CharacterDraftActivity : Activity() {
         setContentView(scroll)
         render()
     }
+    private lateinit var statusLabel: TextView
+
+    private fun updateStatus(settings: LocalSettings) {
+        val asset = settings.get("seaartSelectedAssetId")
+        statusLabel.text = seaArtStatus(
+            settings.get("seaartPendingState", "未開始"),
+            settings.get("seaartLastError"),
+            asset.isNotBlank() && settings.get("seaartImportReservation") == asset
+        )
+    }
+
     override fun onResume() {
         super.onResume()
+        updateStatus(LocalSettings(this))
         scope.launch {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
@@ -83,8 +95,10 @@ class CharacterDraftActivity : Activity() {
             LocalSettings(this).put("seaartActionLog", "")
             notify("操作ログをクリアしました")
         })
-        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
+        statusLabel = label("")
+        body.addView(statusLabel)
+        updateStatus(handoff)
         if (handoff.get("seaartPendingState") == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
             body.addView(button("X投稿画面を開く（投稿前に確認）") {

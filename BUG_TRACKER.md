@@ -115,3 +115,8 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### U04 追記（重複操作リスク・高）
+- main 33a5be554fe5550067cf6104e6a4501e98116140 の CharacterDraftActivity.render の表示式に合成状態を適用。生成受付・生成結果・ダウンロード操作・保存結果の各 unknown でも一律「手動で保存・選択」となり、4枚完了の未確認も示されない。main の Android Build 49262516799 はJVM・APK成功、同SHAのAPI 35実行は確認できず。
+- SeaArtStatus で既存診断の時間切れと結果不明、保存未確認とコピー予約残りを区別。表示のみ変更。4枚固定・S04除外。SeaArtStatusTest と SeaArtStatusScreenTest（X調査結果→次の工程）で合成状態と通常表示を検査。
+- 独立ドラフト codex/u04-seaart-check-only。厳密なheadとJVM・APK・API 35の結果はPR本文に記録。実機・実サービス・認証・課金・実ファイル保存・4枚完了は未検証。
