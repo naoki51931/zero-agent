@@ -1,5 +1,10 @@
 package com.zeroagent.app.openrouter
 
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -11,8 +16,7 @@ import org.json.JSONObject
 
 data class OpenRouterModel(val id: String, val name: String)
 
-class OpenRouterClient {
-    private val client = OkHttpClient()
+class OpenRouterClient(private val client: OkHttpClient = OkHttpClient()) {
 
     suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
@@ -36,6 +40,55 @@ class OpenRouterClient {
     }
 
     suspend fun createPlan(apiKey: String, model: String, objective: String, reasoningEffort: String = "high"): String = withContext(Dispatchers.IO) {
+        val request = planRequest(apiKey, model, objective, reasoningEffort)
+        client.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
+            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+        }
+    }
+
+    internal suspend fun requestInitialPlan(
+        apiKey: String, model: String, objective: String, reasoning: String,
+        onReady: (String) -> Unit
+    ): String {
+        val plan = createInitialPlan(apiKey, model, objective, reasoning)
+        // MainActivity persists result as lastPlan. Only publish a complete plan.
+        if (plan !is InitialPlanResponse.Ready) return "FAILED"
+        currentCoroutineContext().ensureActive()
+        onReady(plan.text)
+        return "PLAN READY"
+    }
+
+    private suspend fun createInitialPlan(
+        apiKey: String, model: String, objective: String, reasoningEffort: String
+    ): InitialPlanResponse = withContext(Dispatchers.IO) {
+        try {
+            val request = planRequest(apiKey, model, objective, reasoningEffort)
+            val call = client.newCall(request)
+            // Keep the cancellation hook installed through the blocking body read.
+            suspendCancellableCoroutine<InitialPlanResponse> { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                if (!continuation.isActive) return@suspendCancellableCoroutine
+                val result = try {
+                    call.execute().use { response ->
+                        if (!continuation.isActive || !response.isSuccessful) InitialPlanResponse.Invalid
+                        else parseInitialPlan(response.body?.string().orEmpty())
+                    }
+                } catch (e: Exception) {
+                    continuation.resumeWithException(e)
+                    return@suspendCancellableCoroutine
+                }
+                continuation.resume(result)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            InitialPlanResponse.Invalid
+        }
+    }
+
+    private fun planRequest(apiKey: String, model: String, objective: String, reasoningEffort: String): Request {
         require(apiKey.isNotBlank()) { "OpenRouter API key is required" }
         val system = """
             You are the central planning brain of ZERO AGENT.
@@ -54,17 +107,12 @@ class OpenRouterClient {
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", "ZERO AGENTで達成したい目的: $objective")))
             .toString()
-        val request = Request.Builder()
+        return Request.Builder()
             .url("https://openrouter.ai/api/v1/chat/completions")
             .header("Authorization", "Bearer ${apiKey.trim()}")
             .header("Content-Type", "application/json")
             .header("X-Title", "Zero Agent Android")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-        }
     }
 }
