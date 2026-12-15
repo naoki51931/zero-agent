@@ -45,6 +45,7 @@ class ChromeAssistService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var wm: WindowManager? = null
     private var panel: LinearLayout? = null
+    private val gesturePanel = GesturePanelOwner()
     private var message: TextView? = null
     private var approve: Button? = null
     private var pending = false
@@ -621,6 +622,7 @@ class ChromeAssistService : AccessibilityService() {
                 browserConsentShown = false
                 chromeActive = false
                 consent.visibility = android.view.View.GONE
+                gesturePanel.invalidate()
                 panel?.visibility = android.view.View.GONE
             }
         })
@@ -665,6 +667,7 @@ class ChromeAssistService : AccessibilityService() {
                 runModel = settings.get("model")
                 runGoal = objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@setOnClickListener }
+                gesturePanel.invalidate()
                 autoRunning = true
                 stepsRemaining = 50
                 recentActions.clear()
@@ -695,6 +698,7 @@ class ChromeAssistService : AccessibilityService() {
             setOnClickListener {
                 try {
                     runCatching { activeXLog?.record("results_opened", "activity") }
+                    gesturePanel.invalidate()
                     panel?.visibility = android.view.View.GONE
                     startActivity(Intent(this@ChromeAssistService, XResearchResultsActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -732,6 +736,7 @@ class ChromeAssistService : AccessibilityService() {
         val closeFloat = Button(this).apply {
             text = "× 閉じる"
             setOnClickListener {
+                gesturePanel.invalidate()
                 floatingDismissed = true
                 layout.visibility = android.view.View.GONE
             }
@@ -814,6 +819,7 @@ class ChromeAssistService : AccessibilityService() {
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {
+                gesturePanel.invalidate()
                 panel?.visibility = android.view.View.GONE
             }
             return
@@ -943,6 +949,7 @@ class ChromeAssistService : AccessibilityService() {
                     isSupportedScreen(foregroundPackage)) return@launch
                 chromeActive = false
                 browserConsentShown = false
+                gesturePanel.invalidate()
                 panel?.visibility = android.view.View.GONE
                 proposedIndex = null
                 proposedAction = null
@@ -1275,23 +1282,43 @@ class ChromeAssistService : AccessibilityService() {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
         val rect = candidateBounds.getOrNull(index) ?: return false
         if (rect.isEmpty) return false
-        panel?.visibility = android.view.View.GONE
         val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 90)).build()
         val token = runToken
-        return dispatchGesture(gesture, object : GestureResultCallback() {
-            private fun isCurrent() = !automatic || (acceptAutomaticResult(autoRunning, token, runToken))
-
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (isCurrent()) panel?.visibility = android.view.View.VISIBLE
-            }
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                if (!isCurrent()) return
-                panel?.visibility = android.view.View.VISIBLE
-                message?.text = "座標タップがキャンセルされました"
-            }
-        }, null)
+        val target = panel
+        val window = node.windowId
+        val pkg = node.packageName?.toString()
+        val visible = target != null && target.visibility == android.view.View.VISIBLE
+        val finish = gesturePanel.begin(
+            canRestore = {
+                if (!visible || target !== panel || target?.isAttachedToWindow != true ||
+                    !chromeActive || !isSupportedScreen(pkg)) false
+                else {
+                    val foreground = rootInActiveWindow
+                    try {
+                        foreground != null && foreground.windowId == window &&
+                            foreground.packageName?.toString() == pkg
+                    } finally {
+                        foreground?.recycle()
+                    }
+                }
+            },
+            restore = { target?.visibility = android.view.View.VISIBLE },
+            current = { token == runToken && (!automatic || autoRunning) },
+            notifyCancelled = { message?.text = "座標タップがキャンセルされました" }
+        )
+        if (visible) target?.visibility = android.view.View.GONE
+        var accepted = false
+        try {
+            accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) = finish(false)
+                override fun onCancelled(gestureDescription: GestureDescription?) = finish(true)
+            }, null)
+            return accepted
+        } finally {
+            gesturePanel.onDispatchResult(accepted, finish)
+        }
     }
 
     private fun clickApproved(automatic: Boolean = false): Boolean {
@@ -1329,6 +1356,7 @@ class ChromeAssistService : AccessibilityService() {
 
     override fun onInterrupt() {}
     override fun onDestroy() {
+        gesturePanel.invalidate()
         autoRunning = false
         runToken++
         panel?.let { wm?.removeView(it) }
@@ -1379,6 +1407,36 @@ internal fun finishAutomaticStep(
         else -> {
             val next = recoveryAttempts + 1
             continueRun(next, "操作結果を再確認します（復旧 $next / $maxRecoveryAttempts）")
+        }
+    }
+}
+
+// Main-thread only. A stop ends result delivery, not ownership of a hidden panel.
+internal class GesturePanelOwner {
+    private var owner: Any? = null
+
+    fun invalidate() {
+        owner = null
+    }
+
+    fun onDispatchResult(accepted: Boolean, finish: (Boolean) -> Unit) {
+        if (!accepted) finish(false)
+    }
+
+    fun begin(
+        canRestore: () -> Boolean,
+        restore: () -> Unit,
+        current: () -> Boolean,
+        notifyCancelled: () -> Unit
+    ): (Boolean) -> Unit {
+        val ticket = Any()
+        owner = ticket
+        return finish@{ cancelled ->
+            if (owner !== ticket) return@finish
+            owner = null
+            if (!canRestore()) return@finish
+            restore()
+            if (cancelled && current()) notifyCancelled()
         }
     }
 }
