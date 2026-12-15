@@ -44,6 +44,10 @@ object SettingsBackup {
         val bytes = context.contentResolver.openInputStream(uri)?.use {
             it.readBytes().also { data -> require(data.size <= maxBytes) { "ファイルが大きすぎます" } }
         } ?: error("バックアップを開けません")
+        restoreValues(bytes, password, settings::put)
+    }
+
+    internal fun restoreValues(bytes: ByteArray, password: String, put: (String, String) -> Unit) {
         val envelope = JSONObject(String(bytes, Charsets.UTF_8))
         require(envelope.getString("format") == "zero-agent-settings-v1") { "対応していないバックアップ形式です" }
         require(envelope.getInt("iterations") == iterations) { "対応していない暗号化設定です" }
@@ -56,7 +60,7 @@ object SettingsBackup {
         val values = JSONObject(String(decoded, Charsets.UTF_8))
         // Validate all fields before modifying any local setting.
         val restored = names.filter { values.has(it) }.associateWith { values.getString(it) }
-        restored.forEach { (name, value) -> settings.put(name, value) }
+        restored.forEach { (name, value) -> put(name, value) }
     }
 
     private fun derive(password: String, salt: ByteArray): SecretKeySpec {
