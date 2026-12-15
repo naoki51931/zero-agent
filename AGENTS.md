@@ -60,3 +60,8 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 ChromeAssistService.analyze の操作後判定 finishAutomaticStep のみ。残り予算がない場合は解析へ戻さず、停止済み・古い実行は通知を上書きしない。4枚固定、S04除外。
 
 [修正前のJVM試験](https://github.com/naoki51931/zero-agent/actions/runs/49631882595/job/152854930772)で4件失敗。RecoveryLimitTest は合成状態で上限前・到達・超過・キャンセルの通知と次の解析呼び出し数を検査する。最終CIは [PR #170](https://github.com/naoki51931/zero-agent/pull/170/checks) 参照。API 35の既存試験とは別に、実機表示・実サービス・実通信は未検証。
+
+### E07 訂正（#170、1d676541 の見直し）
+先の「2→3で再解析」は本来の第3復旧であり、旧試験の4件失敗すべてが不具合を示すわけではない。初回不変の後、復旧を1・2・3と起動し、第3復旧でも変化なしなら上限停止する。画面変化は連続回数をリセットし、目標達成は既存の確認結果だけで通知する。50操作の制限とキャンセルを優先する。
+
+RecoveryLimitTest で合成した呼出順、確認済み終了、遅着時の通知・学習抑止を検査する。自動解析の待機後と例外処理で実行状態とtokenを照合する。[同一PRのCI](https://github.com/naoki51931/zero-agent/pull/170/checks) は実機の競合や実通信を検証しない。

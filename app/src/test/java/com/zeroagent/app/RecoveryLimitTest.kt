@@ -1,67 +1,93 @@
 package com.zeroagent.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class RecoveryLimitTest {
-    private val counts = mutableListOf<Int>()
-    private val stops = mutableListOf<String>()
-    private val analyses = mutableListOf<Pair<Int, String>>()
     private val limit = "復旧回数の上限に達したため停止しました。目標達成は未確認です"
+    private val success = "現在の画面から目標達成を確認しました。連続操作を終了します"
+    private val events = mutableListOf<String>()
 
-    // Fake the single continuation into analyze, upstream of AI and execution.
-    private fun step(used: Int, ok: Boolean = true, changed: Boolean = false,
-                     active: Boolean = true, remaining: Int = 40) {
+    // Replace analyze and both model calls with trace entries. Start after the
+    // initial action, then feed each actual continuation back into the same gate.
+    private fun result(
+        used: Int = 0,
+        verifiedOnThird: Boolean = false,
+        changed: Boolean = false,
+        active: Boolean = true,
+        remaining: Int = 49,
+        ok: Boolean = true
+    ) {
         finishAutomaticStep(used, remaining, ok, changed, active,
-            stop = { count, status -> counts.add(count); stops.add(status) },
-            continueRun = { count, status -> analyses.add(count to status) })
+            record = { events.add("record $used") },
+            stop = { count, status -> events.add("stop $count $status") },
+            continueRun = { next, status ->
+                events.add("analyze $next")
+                if (next > 0) {
+                    assertEquals("操作結果を再確認します（復旧 $next / 3）", status)
+                    events.add("verify $next")
+                    if (shouldSuggestAfterVerification(verifiedOnThird && next == 3, true,
+                            { events.add(it) })) {
+                        events.add("suggest $next")
+                        events.add("execute $next")
+                        result(next, verifiedOnThird, remaining = remaining - 1)
+                    }
+                } else {
+                    events.add(status)
+                }
+            })
     }
 
-    @Test fun beforeLimit() {
-        step(1)
-        assertEquals(listOf(2 to "操作結果を再確認します（復旧 2 / 3）"), analyses)
-        assertEquals(0, stops.size)
+    private val throughThirdCheck = listOf(
+        "record 0",
+        "analyze 1", "verify 1", "suggest 1", "execute 1", "record 1",
+        "analyze 2", "verify 2", "suggest 2", "execute 2", "record 2",
+        "analyze 3", "verify 3"
+    )
+
+    @Test fun threeRecoveriesThenNoMoreCalls() {
+        result()
+        assertEquals(throughThirdCheck + listOf(
+            "suggest 3", "execute 3", "record 3", "stop 3 $limit"
+        ), events)
     }
 
-    @Test fun finalSlotStopsWithoutAnotherAnalysis() {
-        step(2)
-        assertEquals(0, analyses.size)
-        assertEquals(listOf(limit), stops)
-        assertEquals(listOf(3), counts)
+    @Test fun verifiedOnThirdStopsBeforeSuggestion() {
+        result(verifiedOnThird = true)
+        assertEquals(throughThirdCheck + success, events)
     }
 
-    @Test fun exhaustedCannotRestartOrMaskLimitWithFailure() {
-        step(3, ok = false)
-        step(3, changed = true)
-        step(4)
-        assertEquals(0, analyses.size)
-        assertEquals(List(3) { limit }, stops)
-        assertEquals(listOf(3, 3, 3), counts)
+    @Test fun changeResetsConsecutiveCountWithoutClaimingSuccess() {
+        result(3, changed = true)
+        assertEquals(listOf("record 3", "analyze 0", "画面の変化を確認。次の操作を解析します"), events)
     }
 
-    @Test fun cancellationPreservesExistingStopNotice() {
-        step(2, active = false)
-        step(3, active = false)
-        assertEquals(0, analyses.size)
-        assertEquals(0, stops.size)
+    @Test fun failedThirdAndOverBudgetCannotRetry() {
+        result(3, ok = false)
+        result(4, changed = true)
+        assertEquals(listOf("record 3", "stop 3 $limit", "stop 3 $limit"), events)
     }
 
-    @Test fun failureAtLimitDoesNotHideExhaustion() {
-        step(2, ok = false)
-        assertEquals(0, analyses.size)
-        assertEquals(listOf(limit), stops)
-        assertEquals(listOf(3), counts)
+    @Test fun lateVerificationAndObservationCannotPublishOrLearn() {
+        for (verified in listOf(true, false)) {
+            assertFalse(shouldSuggestAfterVerification(verified, false) { events.add(it) })
+        }
+        result(2, active = false)
+        result(3, active = false, remaining = 0)
+        assertEquals(emptyList<String>(), events)
     }
 
-    @Test fun stepCapIsDistinct() {
-        step(0, remaining = 0)
-        assertEquals(0, analyses.size)
-        assertEquals(listOf("最大50回の操作を終了しました。目標達成は未確認です"), stops)
+    @Test fun lastAvailableStepAllowsThirdButNoFurtherAnalysis() {
+        result(2, remaining = 1)
+        assertEquals(listOf("record 2", "analyze 3", "verify 3", "suggest 3", "execute 3",
+            "record 3", "stop 3 最大50回の操作を終了しました。目標達成は未確認です"), events)
     }
 
-    @Test fun changeBeforeLimitClearsConsecutiveCount() {
-        step(2, changed = true)
-        assertEquals(listOf(0 to "画面の変化を確認。次の操作を解析します"), analyses)
-        assertEquals(0, stops.size)
+    @Test fun noRemainingStepsEvenWithProgressOrFailure() {
+        result(2, remaining = 0, changed = true)
+        result(2, remaining = 0, ok = false)
+        assertEquals(listOf("record 2", "stop 2 最大50回の操作を終了しました。目標達成は未確認です",
+            "record 2", "stop 2 操作に失敗したため停止しました"), events)
     }
 }

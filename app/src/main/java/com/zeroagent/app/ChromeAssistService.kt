@@ -659,7 +659,7 @@ class ChromeAssistService : AccessibilityService() {
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+                if (autoRunning || pending) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
@@ -1009,7 +1009,9 @@ class ChromeAssistService : AccessibilityService() {
         message?.text = "AIが画面の文字と操作対象を解析しています…"
         pending = true
         scope.launch {
+            var handedOff = false
             try {
+                if (automatic && (!autoRunning || token != runToken)) return@launch
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
                 val pageContext = "現在URL: ${currentUrl ?: "取得不可（推測禁止）"}\n" +
@@ -1020,15 +1022,14 @@ class ChromeAssistService : AccessibilityService() {
                     "; 過去の実行経験（画面変化は目標達成を意味しない）: " + experienceHints(goal) + "\n直近の試行済み操作（同じ操作を避ける）: " + recentActions.toList().takeLast(8).joinToString("; ")
                 // Verify the goal against the freshly observed controls, not against
                 // whether a click succeeded or the screen fingerprint changed.
-                if (automatic && BrowserAgent.verifyGoal(runKey, runModel, goal,
-                        "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")) {
-                    if (autoRunning && token == runToken) {
+                if (automatic) {
+                    val verified = BrowserAgent.verifyGoal(runKey, runModel, goal,
+                        "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")
+                    if (!shouldSuggestAfterVerification(verified, autoRunning && token == runToken) { status ->
                         autoRunning = false
-                        message?.text = "現在の画面から目標達成を確認しました。連続操作を終了します"
-                    }
-                    return@launch
+                        message?.text = status
+                    }) return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
@@ -1058,11 +1059,13 @@ class ChromeAssistService : AccessibilityService() {
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
                             val changed = succeeded && screenChanged(before)
-                            if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
-                            rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
                             finishAutomaticStep(
                                 recoveryAttempts, stepsRemaining - 1, succeeded, changed,
                                 autoRunning && token == runToken,
+                                record = {
+                                    if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
+                                    rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
+                                },
                                 stop = { attempts, reason ->
                                     stepsRemaining--
                                     recoveryAttempts = attempts
@@ -1073,6 +1076,7 @@ class ChromeAssistService : AccessibilityService() {
                                     stepsRemaining--
                                     recoveryAttempts = attempts
                                     message?.text = status
+                                    handedOff = true
                                     pending = false
                                     analyze(true, token)
                                 }
@@ -1080,8 +1084,15 @@ class ChromeAssistService : AccessibilityService() {
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
-            } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
-            finally { pending = false }
+            } catch (e: Exception) {
+                if (!automatic || (autoRunning && token == runToken)) {
+                    message?.text = "解析エラー: ${e.message?.take(120)}"
+                    if (automatic) autoRunning = false
+                }
+            } finally {
+                // A recursive analyze now owns the pending flag.
+                if (!handedOff) pending = false
+            }
         }
     }
 
@@ -1323,12 +1334,24 @@ class ChromeAssistService : AccessibilityService() {
     }
 }
 
+internal fun shouldSuggestAfterVerification(
+    verified: Boolean,
+    active: Boolean,
+    finish: (String) -> Unit
+): Boolean {
+    if (!active) return false
+    if (!verified) return true
+    finish("現在の画面から目標達成を確認しました。連続操作を終了します")
+    return false
+}
+
 internal fun finishAutomaticStep(
     recoveryAttempts: Int,
     stepsRemaining: Int,
     succeeded: Boolean,
     changed: Boolean,
     active: Boolean,
+    record: () -> Unit,
     stop: (Int, String) -> Unit,
     continueRun: (Int, String) -> Unit
 ) {
@@ -1336,19 +1359,19 @@ internal fun finishAutomaticStep(
     // A cancelled or superseded run no longer owns the status display.
     if (!active) return
 
-    val next = when {
-        recoveryAttempts >= maxRecoveryAttempts -> maxRecoveryAttempts
-        changed -> 0
-        else -> recoveryAttempts + 1
-    }
+    if (recoveryAttempts <= maxRecoveryAttempts) record()
+    // Count recoveries already started. The initial action is attempt zero.
     when {
-        next >= maxRecoveryAttempts ->
-            stop(next, "復旧回数の上限に達したため停止しました。目標達成は未確認です")
         stepsRemaining <= 0 && !succeeded ->
             stop(recoveryAttempts, "操作に失敗したため停止しました")
         stepsRemaining <= 0 ->
             stop(recoveryAttempts, "最大50回の操作を終了しました。目標達成は未確認です")
-        changed -> continueRun(0, "画面の変化を確認。次の操作を解析します")
-        else -> continueRun(next, "操作結果を再確認します（復旧 $next / $maxRecoveryAttempts）")
+        changed && recoveryAttempts <= maxRecoveryAttempts -> continueRun(0, "画面の変化を確認。次の操作を解析します")
+        recoveryAttempts >= maxRecoveryAttempts ->
+            stop(maxRecoveryAttempts, "復旧回数の上限に達したため停止しました。目標達成は未確認です")
+        else -> {
+            val next = recoveryAttempts + 1
+            continueRun(next, "操作結果を再確認します（復旧 $next / $maxRecoveryAttempts）")
+        }
     }
 }
