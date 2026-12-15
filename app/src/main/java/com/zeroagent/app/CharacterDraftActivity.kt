@@ -207,7 +207,7 @@ class CharacterDraftActivity : Activity() {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
                 } catch (e: Exception) {
                     settings.put("seaartPendingState", "")
-                    settings.put("seaartActionLog", settings.get("seaartActionLog") + "Chrome起動失敗: " + e.javaClass.simpleName + "\\n")
+                    settings.put("seaartActionLog", SeaArtLogFailure.LAUNCH.appendTo(settings.get("seaartActionLog"), e))
                     notify("SeaArtを開けません: " + e.message)
                 }
             })

@@ -874,10 +874,7 @@ class ChromeAssistService : AccessibilityService() {
                                 try {
                                     SeaArtAndroidFlow(this@ChromeAssistService).advance()
                                 } catch (error: Exception) {
-                                    prefs.put("seaartActionLog", (prefs.get("seaartActionLog") +
-                                        "SeaArt advance error state=" + current + " " +
-                                        error.javaClass.simpleName + ": " +
-                                        (error.message ?: "") + "\\n").takeLast(12000))
+                                    prefs.put("seaartActionLog", SeaArtLogFailure.ADVANCE.appendTo(prefs.get("seaartActionLog"), error))
                                 } finally { seaartFlowBusy = false }
                             }
                         }
