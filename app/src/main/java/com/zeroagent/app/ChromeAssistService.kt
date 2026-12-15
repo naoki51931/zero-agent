@@ -1060,15 +1060,17 @@ class ChromeAssistService : AccessibilityService() {
                             val changed = succeeded && screenChanged(before)
                             if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                             rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
-                            stepsRemaining--
                             finishAutomaticStep(
-                                recoveryAttempts, stepsRemaining, succeeded, changed,
+                                recoveryAttempts, stepsRemaining - 1, succeeded, changed,
                                 autoRunning && token == runToken,
-                                stop = { reason ->
+                                stop = { attempts, reason ->
+                                    stepsRemaining--
+                                    recoveryAttempts = attempts
                                     autoRunning = false
                                     message?.text = reason
                                 },
                                 continueRun = { attempts, status ->
+                                    stepsRemaining--
                                     recoveryAttempts = attempts
                                     message?.text = status
                                     pending = false
@@ -1320,31 +1322,33 @@ class ChromeAssistService : AccessibilityService() {
         super.onDestroy()
     }
 }
+
 internal fun finishAutomaticStep(
     recoveryAttempts: Int,
     stepsRemaining: Int,
     succeeded: Boolean,
     changed: Boolean,
     active: Boolean,
-    stop: (String) -> Unit,
+    stop: (Int, String) -> Unit,
     continueRun: (Int, String) -> Unit
 ) {
     val maxRecoveryAttempts = 3
-    val canContinue = stepsRemaining > 0 && active &&
-        (changed || recoveryAttempts < maxRecoveryAttempts)
-    if (canContinue) {
-        if (!changed) {
-            val next = recoveryAttempts + 1
-            continueRun(next, "操作結果を再確認します（復旧 $next / $maxRecoveryAttempts）")
-        } else {
-            continueRun(0, "画面の変化を確認。次の操作を解析します")
-        }
-    } else {
-        stop(when {
-            !succeeded -> "操作に失敗したため停止しました"
-            !changed -> "画面変化なし。復旧回数の上限に達したため停止しました。目標達成は未確認です"
-            stepsRemaining <= 0 -> "最大50回の操作を終了しました。目標達成は未確認です"
-            else -> "連続操作を停止しました。目標達成は未確認です"
-        })
+    // A cancelled or superseded run no longer owns the status display.
+    if (!active) return
+
+    val next = when {
+        recoveryAttempts >= maxRecoveryAttempts -> maxRecoveryAttempts
+        changed -> 0
+        else -> recoveryAttempts + 1
+    }
+    when {
+        next >= maxRecoveryAttempts ->
+            stop(next, "復旧回数の上限に達したため停止しました。目標達成は未確認です")
+        stepsRemaining <= 0 && !succeeded ->
+            stop(recoveryAttempts, "操作に失敗したため停止しました")
+        stepsRemaining <= 0 ->
+            stop(recoveryAttempts, "最大50回の操作を終了しました。目標達成は未確認です")
+        changed -> continueRun(0, "画面の変化を確認。次の操作を解析します")
+        else -> continueRun(next, "操作結果を再確認します（復旧 $next / $maxRecoveryAttempts）")
     }
 }

@@ -55,3 +55,8 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+## E07 汎用連続操作の復旧上限（#170）
+ChromeAssistService.analyze の操作後判定 finishAutomaticStep のみ。残り予算がない場合は解析へ戻さず、停止済み・古い実行は通知を上書きしない。4枚固定、S04除外。
+
+[修正前のJVM試験](https://github.com/naoki51931/zero-agent/actions/runs/49631882595/job/152854930772)で4件失敗。RecoveryLimitTest は合成状態で上限前・到達・超過・キャンセルの通知と次の解析呼び出し数を検査する。最終CIは [PR #170](https://github.com/naoki51931/zero-agent/pull/170/checks) 参照。API 35の既存試験とは別に、実機表示・実サービス・実通信は未検証。

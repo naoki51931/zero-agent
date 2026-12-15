@@ -4,15 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RecoveryLimitTest {
+    private val counts = mutableListOf<Int>()
     private val stops = mutableListOf<String>()
     private val analyses = mutableListOf<Pair<Int, String>>()
-    private val limit = "画面変化なし。復旧回数の上限に達したため停止しました。目標達成は未確認です"
+    private val limit = "復旧回数の上限に達したため停止しました。目標達成は未確認です"
 
     // Fake the single continuation into analyze, upstream of AI and execution.
     private fun step(used: Int, ok: Boolean = true, changed: Boolean = false,
                      active: Boolean = true, remaining: Int = 40) {
         finishAutomaticStep(used, remaining, ok, changed, active,
-            stop = { stops.add(it) },
+            stop = { count, status -> counts.add(count); stops.add(status) },
             continueRun = { count, status -> analyses.add(count to status) })
     }
 
@@ -26,6 +27,7 @@ class RecoveryLimitTest {
         step(2)
         assertEquals(0, analyses.size)
         assertEquals(listOf(limit), stops)
+        assertEquals(listOf(3), counts)
     }
 
     @Test fun exhaustedCannotRestartOrMaskLimitWithFailure() {
@@ -34,6 +36,7 @@ class RecoveryLimitTest {
         step(4)
         assertEquals(0, analyses.size)
         assertEquals(List(3) { limit }, stops)
+        assertEquals(listOf(3, 3, 3), counts)
     }
 
     @Test fun cancellationPreservesExistingStopNotice() {
@@ -41,6 +44,13 @@ class RecoveryLimitTest {
         step(3, active = false)
         assertEquals(0, analyses.size)
         assertEquals(0, stops.size)
+    }
+
+    @Test fun failureAtLimitDoesNotHideExhaustion() {
+        step(2, ok = false)
+        assertEquals(0, analyses.size)
+        assertEquals(listOf(limit), stops)
+        assertEquals(listOf(3), counts)
     }
 
     @Test fun stepCapIsDistinct() {
