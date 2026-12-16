@@ -11,7 +11,12 @@ internal object XPostRecordEvidence {
     private val hosts = setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")
     private val cardIds = setOf("tweet", "tweet_card", "tweet_container", "tweet_root")
     private val statusPath = Regex("^/([A-Za-z0-9_]{1,15})/status/([0-9]{5,25})/?$")
-    private val numberPattern = """(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:\s*[KMB万億])?"""
+    private val numberPattern = """(?:[0-9]{1,3}(?:,[0-9]{3})++|[0-9]+)(?:\.[0-9]+)?(?:\s*[KMB万億])?"""
+    // Rejection only. A partial match must never supply a count.
+    private val numericLike = Regex(
+        """(?:^|[,、;])\s*(?:(?:likes?|いいね)\s*[:：]?\s*[0-9]|[0-9][0-9,.\s]*[KMB万億]?\s*(?:likes?|いいね)(?=$|[\s,、;]))""",
+        RegexOption.IGNORE_CASE
+    )
     private val likeMetadata = listOf(
         Regex("^($numberPattern)\\s*(?:likes?|いいね)$", RegexOption.IGNORE_CASE),
         Regex("^(?:likes?|いいね)\\s*[:：]?\\s*($numberPattern)$", RegexOption.IGNORE_CASE)
@@ -29,8 +34,11 @@ internal object XPostRecordEvidence {
         Status(id, "https://x.com/$author/status/$id", author)
     }.getOrNull()
 
-    private fun parseCount(label: String): Long? {
+    private fun parseCount(label: String, forMetric: Boolean = true): Long? {
         val raw = likeMetadata.firstNotNullOfOrNull { it.matchEntire(label)?.groupValues?.get(1) } ?: return null
+        // Keep the broader body exclusion even when a separator is ambiguous.
+        val scaled = !raw.last().isDigit()
+        if (forMetric && ((scaled && ',' in raw) || (!scaled && '.' in raw))) return null
         val s = raw.replace(",", "").replace(Regex("\\s+"), "").uppercase(Locale.ROOT)
         val m = Regex("^([0-9]+(?:\\.[0-9]+)?)([KMB万億]?)$").matchEntire(s) ?: return null
         val multiplier = when (m.groupValues[2]) {
@@ -52,12 +60,16 @@ internal object XPostRecordEvidence {
         if (!resourceId.startsWith(prefix) || resourceId.removePrefix(prefix) !in cardIds) return null
         val content = body.trim()
         if (content.isBlank() || content.length > 2_000 || sensitive.containsMatchIn(content) ||
-            status(content) != null || parseCount(content) != null || description.length > 6_000) return null
+            status(content) != null || parseCount(content, forMetric = false) != null || description.length > 6_000) return null
         // Accept only separate semantic lines in the description of the same verified card.
         // Never lift the first URL or count from a post body or a neighboring card.
         val parts = description.lineSequence().map { it.trim().replace('，', ',') }.filter { it.isNotBlank() }.toList()
         val links = parts.mapNotNull(::status).distinct()
-        val metrics = parts.mapNotNull(::parseCount).distinct()
+        val metrics = parts.mapNotNull { line ->
+            val count = parseCount(line)
+            if (count == null && numericLike.containsMatchIn(line)) return null
+            count
+        }.distinct()
         if (links.size != 1 || metrics.size != 1) return null
         return Record(links.single(), content, metrics.single())
     }
