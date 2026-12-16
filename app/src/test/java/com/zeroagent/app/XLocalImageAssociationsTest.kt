@@ -18,14 +18,46 @@ class XLocalImageAssociationsTest {
     private val first = Anchor("10001", "a".repeat(64), Box(0, 0, 100, 100), Box(1, 2, 20, 30))
     private val second = Anchor("10002", "b".repeat(64), first.card, Box(40, 50, 60, 70))
 
+    @Test fun writerExitsBeforeFreshJvmReadsHistory() {
+        // Gradle workers may expose only their bootstrap jar via java.class.path.
+        val classpath = listOf(AssociationProbe::class.java, XLocalImageAssociations::class.java,
+            JSONArray::class.java, Unit::class.java, android.content.Context::class.java,
+            kotlinx.coroutines.Dispatchers::class.java)
+            .map { File(it.protectionDomain.codeSource.location.toURI()) }
+            .distinct().joinToString(File.pathSeparator)
+        for (mode in listOf("write", "read")) {
+            val child = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path,
+                "-cp", classpath, AssociationProbe::class.java.name, mode, file.absolutePath)
+                .inheritIO().start()
+            try {
+                check(child.waitFor(30, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals(mode, 0, child.exitValue())
+            } finally {
+                if (child.isAlive) child.destroyForcibly()
+            }
+        }
+    }
+
+    @Test fun rejectedWriteDoesNotReportSuccess() {
+        assertEquals(1, Store(file).save(uri, first))
+        val before = file.readBytes()
+        var attempts = 0
+        assertEquals(0, XLocalImageAssociations.record("$uri/2", listOf(second),
+            { file.readText() }, { attempts++; false }))
+        assertEquals(0, XLocalImageAssociations.record("$uri/3", listOf(second),
+            { file.readText() }, { attempts++; error("write failed") }))
+        assertEquals(2, attempts)
+        org.junit.Assert.assertArrayEquals(before, file.readBytes())
+    }
+
     private class Store(val file: File) {
         fun save(uri: String, vararg anchors: Anchor) = XLocalImageAssociations.record(
-            uri, anchors.toList(), { file.readText() }, { file.writeText(it) }
+            uri, anchors.toList(), { file.readText() }, { file.writeText(it); true }
         )
         fun rows() = JSONArray(file.readText())
     }
 
-    @Test fun reopenAndReplay() {
+    @Test fun sameProcessReopenAndReplay() {
         assertEquals(2, Store(file).save(uri, first, second))
         val reopened = Store(file)
         assertEquals(0, reopened.save(uri, first, second))
@@ -46,7 +78,7 @@ class XLocalImageAssociationsTest {
     @Test fun damagedHistoryIsUntouched() {
         Store(file).save(uri, first)
         val valid = file.readText()
-        for (bad in listOf(valid.dropLast(1), valid + "junk", valid.dropLast(1) + ",{}]",
+        for (bad in listOf("", "   ", valid + "\u0000junk", valid.dropLast(1), valid + "junk", valid.dropLast(1) + ",{}]",
             valid.replaceFirst("10001", "99999"))) {
             file.writeText(bad)
             assertEquals(0, Store(file).save(uri + "2", second))
@@ -80,7 +112,7 @@ class XLocalImageAssociationsTest {
         file.writeText((1..180).joinToString(",", "[", "]") { template.replace(uri, "$uri/$it") })
         val before = file.readText()
         assertEquals(0, XLocalImageAssociations.record(uri, listOf(second),
-            { error("unreadable") }, { file.writeText(it) }))
+            { error("unreadable") }, { file.writeText(it); true }))
         assertEquals(before, file.readText())
         assertEquals(1, store.save(uri, second))
         val rows = Store(file).rows()
@@ -105,6 +137,34 @@ class XLocalImageAssociationsTest {
                 (0 until rows.length()).map { rows.getJSONObject(it).getString("screenshotUri") }.toSet())
         } finally {
             pool.shutdownNow()
+        }
+    }
+}
+
+internal object AssociationProbe {
+    @JvmStatic fun main(args: Array<String>) {
+        val file = File(args[1])
+        val uri = "content://com.zeroagent.app.test/screens/probe"
+        val anchor = Anchor("10003", "c".repeat(64), Box(0, 0, 50, 50), Box(1, 2, 20, 30))
+        fun save(ref: String = uri) = XLocalImageAssociations.record(ref, listOf(anchor),
+            { file.readText() }, { file.writeText(it); true })
+        when (args[0]) {
+            "write" -> check(save() == 1)
+            "read" -> {
+                val before = file.readText()
+                val rows = JSONArray(before)
+                check(rows.length() == 1)
+                val row = rows.getJSONObject(0)
+                check(row.getString("screenshotUri") == uri && row.getString("postId") == anchor.postId)
+                check(row.getString("mediaHash") == anchor.mediaHash)
+                check(Box(row.getInt("left"), row.getInt("top"), row.getInt("right"),
+                    row.getInt("bottom")) == anchor.media)
+                check(save() == 0 && file.readText() == before)
+                check(save("$uri/next") == 1)
+                val updated = JSONArray(file.readText())
+                check(updated.length() == 2 && updated.getJSONObject(0).getString("key") == row.getString("key"))
+            }
+            else -> error("unexpected probe mode")
         }
     }
 }

@@ -498,10 +498,17 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     val saved = if (screenshot != null) xCollect(query) else 0
                     if (screenshot != null) {
-                        val linkedRegions = capture?.imageAnchors?.takeIf { it.isNotEmpty() }
-                            ?.let { anchors -> runCatching {
-                                XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
-                            }.getOrDefault(0) } ?: 0
+                        val anchors = capture?.imageAnchors
+                        val linkedRegions = if (anchors.isNullOrEmpty()) 0 else {
+                            val count = XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
+                            // The IO suspension may have outlived this research session.
+                            if (!xResearchActive || token != xResearchToken ||
+                                xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                                incomplete = true
+                                break
+                            }
+                            count
+                        }
                         log.record("local_image_regions", "page=$page; linked=$linkedRegions")
                         val identified = xCollectVerified(query)
                         log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")

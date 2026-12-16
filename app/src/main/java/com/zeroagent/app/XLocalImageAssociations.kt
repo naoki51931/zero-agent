@@ -3,6 +3,8 @@ package com.zeroagent.app
 import android.content.Context
 import com.zeroagent.app.XImageAssociationGuard.Anchor
 import com.zeroagent.app.XImageAssociationGuard.Box
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -14,10 +16,12 @@ internal object XLocalImageAssociations {
     private val post = Regex("[0-9]{5,25}")
     private val hash = Regex("[0-9a-f]{64}")
 
-    fun record(context: Context, screenshotUri: String, anchors: List<Anchor>): Int {
-        val settings = LocalSettings(context)
-        return record(screenshotUri, anchors, { settings.get(KEY, "[]") }, { settings.put(KEY, it) })
-    }
+    suspend fun record(context: Context, screenshotUri: String, anchors: List<Anchor>): Int =
+        withContext(Dispatchers.IO) {
+            val settings = runCatching { LocalSettings(context) }.getOrNull() ?: return@withContext 0
+            record(screenshotUri, anchors, { settings.get(KEY, "[]") },
+                { settings.putAllDurably(KEY to it) })
+        }
 
     private fun validUri(uri: String) = uri.startsWith("content://") &&
         uri.substringAfter("content://").substringBefore('/').isNotBlank() && '|' !in uri
@@ -28,10 +32,13 @@ internal object XLocalImageAssociations {
         screenshotUri: String,
         anchors: List<Anchor>,
         read: () -> String,
-        write: (String) -> Unit
+        write: (String) -> Boolean
     ): Int = runCatching {
         if (!validUri(screenshotUri) || anchors.size !in 1..32) return 0
-        val source = JSONTokener(read())
+        val raw = read()
+        // JSONTokener also uses NUL to signal end of input.
+        if (raw.isBlank() || '\u0000' in raw) return 0
+        val source = JSONTokener(raw)
         val old = source.nextValue() as? JSONArray ?: return 0
         if (source.nextClean() != '\u0000' || old.length() > LIMIT) return 0
         val entries = mutableListOf<JSONObject>()
@@ -66,7 +73,7 @@ internal object XLocalImageAssociations {
                 .put("left", a.media.left).put("top", a.media.top)
                 .put("right", a.media.right).put("bottom", a.media.bottom))
         }
-        write(JSONArray(entries.takeLast(LIMIT)).toString())
+        if (!write(JSONArray(entries.takeLast(LIMIT)).toString())) return 0
         anchors.size
     }.getOrDefault(0)
 }
