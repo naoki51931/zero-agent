@@ -233,7 +233,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                     autoLog = "工程の達成を確認しました。次の工程へ進む前に確認してください"
                     break
                 }
-                if (!sameHost || !pageChanged) {
+                if (verified.stopOnMissingInventory || !sameHost || !pageChanged) {
                     autoLog = reason + "。安全停止しました"
                     break
                 }
