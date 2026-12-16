@@ -115,3 +115,5 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+U03（未解決、33a5be55）CharacterDraftActivity の直近の操作診断。認証待ち→中止と SeaArtAndroidFlow.advance の期限切れは共に状態だけを空にし、再描画で同じ自動再開案内が残る。scripts/test_u03_diagnostic.py の停止・待機・不明・通常の合成試験で現状を確認。終了理由の識別は未解決。実機未確認。PR・CI は当該変更の GitHub Checks を参照。
