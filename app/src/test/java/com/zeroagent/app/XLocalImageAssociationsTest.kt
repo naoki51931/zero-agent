@@ -38,6 +38,14 @@ class XLocalImageAssociationsTest {
         }
     }
 
+    @Test fun failedCommitMayStillChangeProcessMemory() {
+        var memory = "[]"
+        val count = XLocalImageAssociations.record(uri, listOf(first),
+            { memory }, { memory = it; false })
+        assertEquals(0, count)
+        assertEquals(first.postId, JSONArray(memory).getJSONObject(0).getString("postId"))
+    }
+
     @Test fun rejectedWriteDoesNotReportSuccess() {
         assertEquals(1, Store(file).save(uri, first))
         val before = file.readBytes()

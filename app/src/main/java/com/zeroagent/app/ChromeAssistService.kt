@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -393,18 +394,20 @@ class ChromeAssistService : AccessibilityService() {
         minimizeForResearch?.invoke()
         val token = ++xResearchToken
         scope.launch {
+            fun isCurrent() = isActive && xResearchActive && token == xResearchToken
             val memory = EpisodeMemory(this@ChromeAssistService)
             try {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
                 var incomplete = false
                 for ((queryIndex, query) in terms.withIndex()) {
+                if (!isCurrent()) break
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
                 val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
                     xResearchActive && token == xResearchToken
                 }
-                if (prepared == XSearchNavigation.Outcome.CANCELLED) break
+                if (!isCurrent() || prepared == XSearchNavigation.Outcome.CANCELLED) break
                 log.record("search_navigation", "index=$queryIndex; outcome=" + prepared.name)
                 if (prepared != XSearchNavigation.Outcome.READY) {
                     incomplete = true
@@ -446,6 +449,7 @@ class ChromeAssistService : AccessibilityService() {
                     pause = { delay(it) },
                     signal = { xSearchObservation(query) }
                 )
+                if (!isCurrent()) break
                 when (observed) {
                     XResultRecovery.Outcome.CANCELLED -> break
                     XResultRecovery.Outcome.EMPTY -> {
@@ -502,8 +506,8 @@ class ChromeAssistService : AccessibilityService() {
                         val linkedRegions = if (anchors.isNullOrEmpty()) 0 else {
                             val count = XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
                             // The IO suspension may have outlived this research session.
-                            if (!xResearchActive || token != xResearchToken ||
-                                xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                            if (!isCurrent()) return@launch
+                            if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
                                 incomplete = true
                                 break
                             }
@@ -546,13 +550,13 @@ class ChromeAssistService : AccessibilityService() {
                                     } catch (e: Exception) {
                                         log?.record("image_likes_error", e.javaClass.simpleName)
                                     }
-                                    message?.text = "X画像AI判定: $verdict（投稿単位の検証は未完了）"
+                                    if (isCurrent()) message?.text = "X画像AI判定: $verdict（投稿単位の検証は未完了）"
                                 }
                             } catch (e: Exception) {
                                 log?.record("vision_error", e.javaClass.simpleName)
                                 researchEvidenceStore.saveScreenReview(screenshot, "screen_error",
                                     e.message.orEmpty().take(200))
-                                message?.text = "X画像AI判定失敗: " + e.message.orEmpty().take(90)
+                                if (isCurrent()) message?.text = "X画像AI判定失敗: " + e.message.orEmpty().take(90)
                             }
                         }
                         memory.record("x.com", query, "screenshot", "", screenshot, "unknown",
@@ -561,6 +565,7 @@ class ChromeAssistService : AccessibilityService() {
                     memory.record("x.com", query, "read-results", "", before.take(80),
                         "unknown",
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
+                    if (!isCurrent()) return@launch
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
                     if (page < 5) {
                         if (!xResearchActive || token != xResearchToken ||
@@ -577,7 +582,7 @@ class ChromeAssistService : AccessibilityService() {
                     }
                 }
                 }
-                if (xResearchActive && token == xResearchToken) {
+                if (isCurrent()) {
                     message?.text = if (capturedScreens > 0 && !incomplete) {
                          "調査未完了（画面証拠は保存済み・画像内容は未検証）: " + xResearchMemory.summaryAll(terms)
                     } else {
@@ -588,10 +593,10 @@ class ChromeAssistService : AccessibilityService() {
                 throw e
             } catch (e: Exception) {
                 runCatching { log.record("research_stopped", "exception=" + e.javaClass.simpleName) }
-                if (token == xResearchToken) message?.text = "X調査エラー: " + e.message.orEmpty().take(100)
+                if (isCurrent()) message?.text = "X調査エラー: " + e.message.orEmpty().take(100)
             } finally {
                 runCatching { log.record("research_finished", "current=" + (token == xResearchToken)) }
-                if (token == xResearchToken) {
+                if (isCurrent()) {
                     xResearchActive = false
                     message?.text = message?.text.toString().take(160) + "\n診断ログ: " + log.location()
                     showXResearchPanel?.invoke()
