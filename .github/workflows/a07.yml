@@ -1,0 +1,32 @@
+name: A07 offline API 35
+on:
+  pull_request:
+    branches: [main]
+    paths: ['tools/a07/**', '.github/workflows/a07.yml']
+permissions:
+  contents: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: |
+          gradle :app:testDebugUnitTest
+          python3 -c 'import glob,xml.etree.ElementTree as E; print("JVM cases",sum(len(E.parse(f).findall("testcase")) for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml")))'
+          python3 tools/a07/prepare.py
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          script: bash tools/a07/run.sh
