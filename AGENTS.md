@@ -55,3 +55,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+### E15 / T09 の回帰確認
+SeaArtGenerationJourneyTest と SeaArtGenerationEvidenceTest で既存経路を保護する。SeaArtDownloadBaselineTest の候補6件は SeaArtGenerationEvidence.uniqueDownloadCandidate を通し、ファイル8件は別の matchesDownload で確認する。分離前後の JVM 試験では実サービス、端末での4枚保存、エンジン速度は検証できない。

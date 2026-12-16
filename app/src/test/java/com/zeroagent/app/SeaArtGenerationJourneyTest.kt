@@ -76,4 +76,23 @@ class SeaArtGenerationJourneyTest {
         val result = evidence.evaluate(setOf(old.id), "creation", current, true, false, false, false, emptySet())
         assertNull(evidence.uniqueDownloadCandidate(result, current))
     }
+
+    @Test fun candidateUsesFirstUnambiguousFreshNameAndCountsDistinctIds() {
+        val conflict = requireNotNull(evidence.asset("https://seaart.ai/other/freshasset2.png"))
+        val next = asset("nextasset3")
+        val last = asset("lastasset4")
+        val before = requireNotNull(evidence.baseline(grid(old, conflict)))
+        val current = grid(old, conflict, fresh, next, next, last)
+        fun observe(expired: Boolean) = evidence.evaluate(
+            before, current.scope, current, true, false, false, expired, emptySet()
+        )
+
+        val result = observe(false)
+        assertEquals(listOf(fresh, next, last), result.assets)
+        assertEquals(next, evidence.uniqueDownloadCandidate(result, current))
+        assertNull(evidence.uniqueDownloadCandidate(result, null))
+        val expired = observe(true)
+        assertEquals(SeaArtGenerationEvidence.Status.UNKNOWN, expired.status)
+        assertNull(evidence.uniqueDownloadCandidate(expired, current))
+    }
 }
