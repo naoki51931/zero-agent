@@ -179,8 +179,19 @@ class CharacterDraftActivity : Activity() {
             body.addView(modelInput)
             body.addView(loraInput)
             body.addView(button("モデル・LoRAを保存") {
-                store.updateGenerationSettings(id, modelInput.text.toString(), loraInput.text.toString())
-                notify("モデル・LoRA設定を保存しました")
+                if (!modelInput.isEnabled) return@button
+                val model = modelInput.text.toString()
+                val lora = loraInput.text.toString()
+                modelInput.isEnabled = false
+                loraInput.isEnabled = false
+                scope.launch {
+                    try {
+                        saveDraftSettings(model, lora, { m, l -> store.updateGenerationSettings(id, m, l) }, ::notify)
+                    } finally {
+                        modelInput.isEnabled = true
+                        loraInput.isEnabled = true
+                    }
+                }
             })
             val repeatInput = EditText(this).apply { hint = "生成回数（1〜20）"; inputType = InputType.TYPE_CLASS_NUMBER; setText("1") }
             body.addView(repeatInput)

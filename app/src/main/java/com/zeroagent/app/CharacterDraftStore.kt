@@ -30,8 +30,8 @@ class CharacterDraftStore(private val context: Context) {
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             if (row.optString("id") != id) continue
-            row.put("seaart_model", model.take(120))
-            row.put("seaart_lora", lora.take(200))
+            row.put("seaart_model", model.take(DRAFT_MODEL_LIMIT))
+            row.put("seaart_lora", lora.take(DRAFT_LORA_LIMIT))
             manifest.writeText(rows.toString(2))
             return true
         }

@@ -115,3 +115,6 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### D01 部分調査（中、生成案のモデル・LoRA）
+33a5be554fe5550067cf6104e6a4501e98116140（Android Build 49262516799 成功）。CharacterDraftActivity の「モデル・LoRAを保存」で表示後に合成対象行を除くと、CharacterDraftStore が false を返し drafts.json が [] のままでも成功通知。JVMでボタン本体とストア該当部分を抽出し、欠落時と通常時を修正前後で確認。IO上で更新し、結果に応じて通知。DraftSettingsSaveTest 6件合格。#142 と false 判定が重複。独立下書きPRと通常CIは本変更のGitHub履歴を参照。実機、強制終了、設定消失は未検証でD01は継続。
