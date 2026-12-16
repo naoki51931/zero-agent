@@ -365,7 +365,13 @@ class ChromeAssistService : AccessibilityService() {
     private fun hasRelevantResult(query: String): Boolean =
         xEvidenceLabels(query).isNotEmpty()
 
-    private fun startXResearch() {
+    private fun startScreenRun(start: (CoroutineScope) -> Unit) {
+        if (pending || !ScreenEntry.tryStart(scope, start)) {
+            message?.text = "別の操作が進行中です。終了後にもう一度開始してください"
+        }
+    }
+
+    private fun startXResearch(runScope: CoroutineScope) {
         if (xResearchActive) return
         val log = try { XResearchLog(this) } catch (e: Exception) {
             message?.text = "ログ保存に失敗: " + e.message.orEmpty().take(120)
@@ -389,12 +395,15 @@ class ChromeAssistService : AccessibilityService() {
             message?.text = "X公式アプリを前面に開いてください。ログ: " + log.location()
             return
         }
-        xResearchActive = true
+        proposedIndex = null
+        proposedAction = null
+        approve?.isEnabled = false
         minimizeForResearch?.invoke()
+        xResearchActive = true
         val token = ++xResearchToken
-        scope.launch {
-            val memory = EpisodeMemory(this@ChromeAssistService)
+        runScope.launch {
             try {
+                val memory = EpisodeMemory(this@ChromeAssistService)
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
                 var incomplete = false
@@ -655,28 +664,30 @@ class ChromeAssistService : AccessibilityService() {
                 message?.text = "お手本を保存: " + demoSteps.length() + "操作"
             }
         }
-        val suggest = Button(this).apply { text = "AIに操作を提案"; setOnClickListener { analyze() } }
-        val accept = Button(this).apply { text = "提案を実行"; isEnabled = false; setOnClickListener { clickApproved() } }
+        val suggest = Button(this).apply { text = "AIに操作を提案"; setOnClickListener { if (!ScreenEntry.busy) analyze() } }
+        val accept = Button(this).apply { text = "提案を実行"; isEnabled = false; setOnClickListener { if (!ScreenEntry.busy) clickApproved() } }
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
-                val settings = LocalSettings(this@ChromeAssistService)
-                runKey = settings.get("apiKey")
-                runModel = settings.get("model")
-                runGoal = objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
-                if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@setOnClickListener }
-                autoRunning = true
-                stepsRemaining = 50
-                recentActions.clear()
-                recoveryAttempts = 0
-                runToken++
-                analyze(true, runToken)
+                startScreenRun { runScope ->
+                    if (autoRunning) return@startScreenRun
+                    val settings = LocalSettings(this@ChromeAssistService)
+                    runKey = settings.get("apiKey")
+                    runModel = settings.get("model")
+                    runGoal = objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
+                    if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@startScreenRun }
+                    autoRunning = true
+                    stepsRemaining = 50
+                    recentActions.clear()
+                    recoveryAttempts = 0
+                    runToken++
+                    analyze(true, runToken, runScope)
+                }
             }
         }
         val xResearch = Button(this).apply {
             text = "Xアプリで市場調査（閲覧のみ）"
-            setOnClickListener { startXResearch() }
+            setOnClickListener { startScreenRun(::startXResearch) }
         }
         val testLog = Button(this).apply {
             text = "診断ログ保存テスト"
@@ -954,7 +965,7 @@ class ChromeAssistService : AccessibilityService() {
         }
     }
 
-    private fun analyze(automatic: Boolean = false, token: Int = runToken) {
+    private fun analyze(automatic: Boolean = false, token: Int = runToken, runScope: CoroutineScope = scope) {
         if (pending) return
         proposedAction = null
         proposedIndex = null
@@ -1009,7 +1020,7 @@ class ChromeAssistService : AccessibilityService() {
         if (key.isBlank() || model.isBlank()) { message?.text = "アプリでAPIキーとモデルを設定してください"; if (automatic) autoRunning = false; return }
         message?.text = "AIが画面の文字と操作対象を解析しています…"
         pending = true
-        scope.launch {
+        runScope.launch {
             try {
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
@@ -1077,7 +1088,7 @@ class ChromeAssistService : AccessibilityService() {
                                     message?.text = "画面の変化を確認。次の操作を解析します"
                                 }
                                 pending = false
-                                analyze(true, token)
+                                analyze(true, token, runScope)
                             } else {
                                 autoRunning = false
                                 message?.text = when {
