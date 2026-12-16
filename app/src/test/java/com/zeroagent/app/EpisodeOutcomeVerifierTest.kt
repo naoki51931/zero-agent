@@ -40,4 +40,20 @@ class EpisodeOutcomeVerifierTest {
     @Test fun domChangeWithoutUrlChangeIsObservable() {
         assertEquals("unknown", EpisodeOutcomeVerifier.classify(evidence(afterUrl = "https://x.com/")).outcome)
     }
+
+    @Test fun missingInventoryCannotProveChangeAtSameUrl() {
+        for ((before, after) in listOf("[]" to "", " " to "[]")) {
+            val result = EpisodeOutcomeVerifier.classify(evidence(
+                afterUrl = "https://x.com/", beforeDom = before, afterDom = after, confirmed = true))
+            assertEquals("unknown", result.outcome)
+            assertEquals(true, result.stopOnMissingInventory)
+        }
+    }
+
+    @Test fun confirmedObservableChangesStillSucceed() {
+        assertEquals("success", EpisodeOutcomeVerifier.classify(evidence(
+            afterUrl = "https://x.com/", beforeDom = "[]", afterDom = """[{"id":0}]""", confirmed = true)).outcome)
+        assertEquals("success", EpisodeOutcomeVerifier.classify(evidence(
+            afterDom = "", confirmed = true)).outcome)
+    }
 }

@@ -115,3 +115,6 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### L11 誤達成（重要度高・一部実装済み）
+EpisodeOutcomeVerifier で同一URL、一覧が [] から取得失敗、本文あり、固定の肯定判定で success を再現。該当時は unknown を返し GuidedBrowser で停止する。単独JVM試験は修正前11件中1件失敗、修正後11件合格。PR・CIは対応ブランチ codex/l11-missing-inventory の Checks 参照。実機・履歴保存・表示の結合確認と、モデル判断自体の正否は未検証。
