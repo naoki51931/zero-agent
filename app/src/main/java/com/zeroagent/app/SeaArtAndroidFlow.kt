@@ -635,9 +635,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             }.map { priceNode ->
                                 val combined = Rect(generateBounds(countNode))
                                 combined.union(generateBounds(priceNode))
-                                combined
+                                Triple(combined, countNode, priceNode)
                             }
-                        }.filter { it.width() < width * 0.65f }
+                        }.filter { it.first.width() < width * 0.65f }
                     // A single credit label may be a narrow text fragment,
                     // but the full clickable button is its nearest ancestor.
                     val credited = labeled.map { node ->
@@ -655,7 +655,32 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         val rect = generateBounds(node)
                         rect.width() * rect.height()
                     }
-                    val pairedBounds = if (generate == null && paired.distinctBy { it.flattenToString() }.size == 1) paired.first() else null
+                    val pairedBounds = if (generate == null && paired.distinctBy { it.first.flattenToString() }.size == 1) paired.first().first else null
+                    // Keep the original winner. Never promote a runner-up or open the
+                    // composer when the selected action fails its evidence check.
+                    fun evidence(node: AccessibilityNodeInfo, refresh: Boolean): SeaArtGenerateGuard.Evidence<AccessibilityNodeInfo>? {
+                        if (refresh && !node.refresh()) return null
+                        var current = node
+                        var container: AccessibilityNodeInfo? = null
+                        var usable = node.isEnabled && inGenerateArea(node)
+                        for (depth in 1..4) {
+                            if (current.isClickable) break
+                            current = current.parent ?: break
+                            if (refresh && !current.refresh()) return null
+                            if (depth == 1) container = current
+                            usable = usable && current.isEnabled && current.isVisibleToUser
+                        }
+                        // A coordinate pair may expose just a shared non-clickable container.
+                        val owner = current.takeIf { it.isClickable } ?: container?.takeIf { generate == null }
+                        return SeaArtGenerateGuard.Evidence(
+                            node, label(node), generateBounds(node).flattenToString(),
+                            owner, owner?.let(::label), owner?.let { generateBounds(it).flattenToString() },
+                            usable, owner?.isClickable == true
+                        )
+                    }
+                    val sources = if (generate != null) labeled else paired.flatMap { listOf(it.second, it.third) }.distinct()
+                    val proof = sources.map { evidence(it, false) ?: return }
+                    if (sources.isNotEmpty() && !SeaArtGenerateGuard.allows(proof, generate)) return
                     trace("generate scan labeled=${labeled.size} fallback=${fallback.size} paired=${paired.size} samples=" +
                         fragments.map(::label).filter { it.contains("⚡") || it.contains("32.") ||
                             it.contains("x1", true) || it.contains("x 1", true) }.distinct().take(6).joinToString(" | ").take(200))
@@ -710,11 +735,14 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             "seaartExpectedDownloadName" to "",
                             "seaartImportReservation" to "",
                             "seaartPendingSince" to System.currentTimeMillis().toString()
-                    ) { if (pairedBounds != null) {
-                        val path = Path().apply { moveTo(submitBounds.centerX().toFloat(), submitBounds.centerY().toFloat()) }
-                        service.dispatchGesture(GestureDescription.Builder()
-                            .addStroke(GestureDescription.StrokeDescription(path, 0, 120)).build(), null, null)
-                    } else clickOnce(generate) }
+                    ) {
+                        if (!SeaArtGenerateGuard.unchanged(proof) { evidence(it, true) }) return@run false
+                        if (pairedBounds != null) {
+                            val path = Path().apply { moveTo(submitBounds.centerX().toFloat(), submitBounds.centerY().toFloat()) }
+                            service.dispatchGesture(GestureDescription.Builder()
+                                .addStroke(GestureDescription.StrokeDescription(path, 0, 120)).build(), null, null)
+                        } else clickOnce(generate)
+                    }
                     if (accepted == null) return
                     trace("generate action accepted=$accepted; not yet verified")
                     if (!accepted) settings.put("seaartLastError", "生成操作の結果が不明です。自動再送は行いません")
