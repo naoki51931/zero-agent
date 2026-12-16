@@ -1,0 +1,94 @@
+// Characterization of main. No Android objects, external packages or input events.
+private data class Screen(val packageName: String = "fixtureA", val page: String = "one")
+private data class Action(val type: String = "click", val value: String = "")
+private class Button { var isEnabled = true }
+private class Bounds { val isEmpty = false }
+private class Bundle { fun putCharSequence(key: String, value: String) = Unit }
+private class LocalSettings(owner: Any) { fun get(key: String) = "fixture" }
+
+private class AccessibilityNodeInfo {
+    companion object {
+        const val ACTION_CLICK = 1
+        const val ACTION_SET_TEXT = 2
+        const val ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE = "unused"
+    }
+    var text = "Alpha"
+    val contentDescription: String? = null
+    val isClickable = true
+    val isVisibleToUser = true
+    val isEditable = false
+    val isPassword = false
+    var available = true
+    var accepts = true
+    var onRefresh: () -> Unit = {}
+    val attempts = mutableListOf<String>()
+    fun refresh(): Boolean {
+        onRefresh()
+        return available
+    }
+    fun performAction(kind: Int, args: Bundle? = null): Boolean {
+        check(kind == ACTION_CLICK)
+        attempts += text
+        return accepts
+    }
+}
+
+private class Fixture {
+    var rootInActiveWindow: Screen? = Screen()
+    val node = AccessibilityNodeInfo()
+    private val nodes = listOf(node)
+    private val candidateBounds = listOf(Bounds())
+    private val nodeLabels = listOf(node.text)
+    private var proposedIndex: Int? = 0
+    private var proposedAction: Action? = Action()
+    private val approve: Button? = Button()
+    private val objectiveInput: AccessibilityNodeInfo? = null
+    private val protectedWords = Regex("blocked")
+    private fun screenFingerprint() = rootInActiveWindow?.page
+    private fun isSupportedScreen(pkg: String?) = pkg in setOf("fixtureA", "fixtureB")
+    private var fallback = 0
+
+    fun stop() {
+        // STOP
+    }
+
+    // CLICK
+        fallback++
+        return true
+    }
+
+    // APPROVE
+            return success
+        }
+        return false
+    }
+
+    fun approveOnce(): Pair<List<String>, Int> {
+        clickApproved()
+        check(!clickApproved())
+        return node.attempts.toList() to fallback
+    }
+}
+
+fun main() {
+    fun probe(name: String, target: String?, fallback: Int = 0, setup: Fixture.() -> Unit) {
+        val actual = Fixture().apply(setup).approveOnce()
+        println("$name  node/fallback = $actual")
+        check(actual == (listOfNotNull(target) to fallback))
+    }
+    // Expected counts describe the baseline, including unsafe attempts.
+    probe("same", "Alpha") {}
+    probe("same, node refused", "Alpha", 1) { node.accepts = false }
+    probe("page before approval", "Alpha") { rootInActiveWindow = Screen(page = "two") }
+    probe("target during refresh", "Beta") { node.onRefresh = { node.text = "Beta" } }
+    probe("supported switch", "Alpha", 1) {
+        rootInActiveWindow = Screen("fixtureB")
+        node.accepts = false
+    }
+    probe("lost foreground during refresh", "Alpha") {
+        node.onRefresh = { rootInActiveWindow = null }
+    }
+    probe("missing root", null) { rootInActiveWindow = null }
+    probe("refresh failed", null) { node.available = false }
+    probe("stopped", null) { stop() }
+}
