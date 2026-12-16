@@ -58,3 +58,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 ## X08 回帰確認
 カードの数値ラベル変更時は X08CardLabelTest と XPostRecordEvidenceTest で、不正行を捨てて別行だけが確定しないことを確認する。
+
+## X08 統合案の採用・回帰確認
+#201 統合版は #114（924be6e）のアプリ変更と試験を含む。採用時は #201 単独で足りる。XLikeCountTest、X08CardLabelTest、XPostRecordEvidenceTest を合わせて実行する。部分一致は不正な明示数値の保留に限定し、投稿文や別指標から数値を推測しない。
