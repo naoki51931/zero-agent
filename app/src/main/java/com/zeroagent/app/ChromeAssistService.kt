@@ -398,6 +398,7 @@ class ChromeAssistService : AccessibilityService() {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
                 var incomplete = false
+                val waitDisplay = XWaitDisplay(token)
                 for ((queryIndex, query) in terms.withIndex()) {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
@@ -457,11 +458,7 @@ class ChromeAssistService : AccessibilityService() {
                     XResultRecovery.Outcome.WRONG_WINDOW,
                     XResultRecovery.Outcome.TIMED_OUT -> {
                         incomplete = true
-                        val reason = when (observed) {
-                            XResultRecovery.Outcome.BLOCKED -> "認証・入力画面を検出したため停止しました"
-                            XResultRecovery.Outcome.WRONG_WINDOW -> "X以外の画面に切り替わったため停止しました"
-                            else -> "指定した語の検索結果を確認できず時間切れになりました"
-                        }
+                        val reason = waitDisplay.recordStop(observed)
                         log.record("research_stopped", "results_observation=" + observed.name)
                         message?.text = reason
                         memory.record("x.com", query, "search-results", "", "", "unknown", reason)
@@ -570,13 +567,13 @@ class ChromeAssistService : AccessibilityService() {
                     }
                 }
                 }
-                if (xResearchActive && token == xResearchToken) {
-                    message?.text = if (capturedScreens > 0 && !incomplete) {
+                waitDisplay.finalText(xResearchActive, xResearchToken) {
+                    if (capturedScreens > 0 && !incomplete) {
                          "調査未完了（画面証拠は保存済み・画像内容は未検証）: " + xResearchMemory.summaryAll(terms)
                     } else {
                         "調査未完了: 証拠保存・関連性検証が不足しています。保存済み画面 $capturedScreens 件"
                     }
-                }
+                }?.let { message?.text = it }
             } catch (e: java.util.concurrent.CancellationException) {
                 throw e
             } catch (e: Exception) {
