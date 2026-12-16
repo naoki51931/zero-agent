@@ -115,3 +115,16 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### L04 調査記録（未解決）
+基点 33a5be554fe5550067cf6104e6a4501e98116140 の [push Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49262516799) 成功。同 SHA の push でエミュレータ実行は確認できず。初回 createPlan の HTTP 成功後の抽出式のみを合成入力で模擬。InitialPlanEnvelopeTest はローカル ECJ（Java 17 対象）・JVM 21・JUnit 4.13.2 で4試験10件合格。下表は現状の観測であり、受理の推奨条件ではない。
+
+| 合成入力 | JVM 抽出結果 |
+| --- | --- |
+| 正常な日本語の企画 | 改行を含め原文 |
+| 応答全体が空 / content が空文字 | JSONException / 空文字 |
+| JSON 前に文章 / 後に文章 / 直後に別 JSON | JSONException / 最初の本文 / 最初の本文 |
+| content 欠損 / 数値 42 | ともに JSONException（数値は Android と差の可能性） |
+| 最後の閉じ括弧欠落 / 完結した外枠で finish_reason=length | JSONException / 途中の本文 |
+
+終端・空文・終了理由を確認しないため抽出成功だけでは完成を判定できない。製品の受理形式は据え置き。ローカル Gradle 未導入で APK 未ビルド。PR CI は別途確認。実機、実通信、課金、選択先の構造化応答対応は未検証。

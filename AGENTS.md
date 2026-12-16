@@ -55,3 +55,7 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+### L04 初回企画の検証境界
+33a5be5 の createPlan の抽出式を InitialPlanEnvelopeTest に転記。変更時は式の一致を再確認する。JVM の org.json:20240303 では数値 content が例外になるが、Android 15 の [JSONObject.getString](https://android.googlesource.com/platform/libcore/+/refs/heads/android15-release/json/src/main/java/org/json/JSONObject.java) は [JSON.toString](https://android.googlesource.com/platform/libcore/+/refs/heads/android15-release/json/src/main/java/org/json/JSON.java) 経由で数値も文字列化し得る。端末挙動と本文の厳格な受理条件は未確認。既存の文章応答を維持し、操作・同意や provider 設定には接続しない。
+#180 の action 単一性・型検証と click の value 省略・none 停止互換、#147 の手動選択 ID 照合・画像入力表示、#181 の模擬予算台帳は独立。各 PR と実装・テストの変更ファイルは重ならない。文書末尾の追記は競合し得る。いずれも取り込んでいない。

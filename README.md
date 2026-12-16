@@ -98,3 +98,8 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+### L04 初回企画の応答調査
+main 33a5be554fe5550067cf6104e6a4501e98116140 の OpenRouterClient.createPlan は HTTP 成功時に外側の JSON から choices[0].message.content を読み、日本語の「企画の理解」で始まる文章を求める。本文の JSON スキーマは未定義。MainActivity.kt:336 は抽出後にタイトル・手順を作り PLAN READY としてブラウザを開く。例外時は FAILED。空文でも目標と既定手順で補われ得る。調査は抽出までで、画面遷移も再企画も実行していない。
+
+[OpenRouter 公式仕様](https://openrouter.ai/docs/guides/features/structured-outputs)では選択 ID に対応するモデルを supported_parameters=structured_outputs で絞り、Providers 欄で対象エンドポイントの structured_outputs を確認する。対応は提供先と時点で変わる。掲載・画像対応・JSON が読めたことだけでは判定できない。Chat Completions の response_format.type=json_schema と provider.require_parameters=true は仕様上の指定例。今回は未設定。選択先の実対応・実応答は未確認。合成 JVM では末尾の別 JSON も見逃す（詳細は BUG_TRACKER.md）。
