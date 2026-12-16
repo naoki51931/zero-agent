@@ -333,7 +333,24 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
                 Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
+                    scope.launch {
+                        status = "PLANNING"
+                        try {
+                            val plan = openRouter.createPlan(apiKey, model, objective, reasoning)
+                            val title = titleFromPlan(plan, objective)
+                            val steps = stepsFromPlan(plan)
+                            result = plan
+                            planTitle = title
+                            guideSteps = steps
+                            planExpanded = true
+                            status = "PLAN READY"
+                            guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                            browserOpen = true
+                        } catch (e: Exception) {
+                            guideMessage = "企画生成に失敗しました"
+                            status = "FAILED"
+                        }
+                    }
                 }) { Text("企画生成・拡散案を作る") }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
@@ -384,7 +401,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                                         val refinedGoal = objective + "\n\n前回の企画・AIの質問:\n" + previousPlan +
                                             "\n\nユーザーからの回答・追加指示:\n" + answer +
                                             "\n\n上記の回答を踏まえて、具体的な次のアクションを含む更新版企画を作成してください。"
-                                        val updated = openRouter.createPlan(apiKey, model, refinedGoal, reasoning)
+                                        val updated = openRouter.updatePlan(apiKey, model, refinedGoal, reasoning)
                                         result = updated
                                         planTitle = titleFromPlan(updated, objective)
                                         guideSteps = stepsFromPlan(updated)
