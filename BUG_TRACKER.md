@@ -115,3 +115,5 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+- S02 調査記録（main 33a5be55、Android Build #49262516799 成功）: SeaArtGenerationEvidence の assetFromLabel → baseline → evaluate → uniqueDownloadCandidate を確認。URL 不明の要素があると WAIT、expired=true では UNKNOWN。静的調査で誤成功は見つからず、本体変更なし。SeaArtGenerationEvidenceTest に合成例追加（dab97d25）。実機未検証。S03 の不可視と S06 の旧1＋新3は別調査。

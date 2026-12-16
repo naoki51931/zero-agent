@@ -57,4 +57,33 @@ class SeaArtGenerationEvidenceTest {
         assertNull(SeaArtGenerationEvidence.asset("https://seaart.ai.example.org/jobs/ab123456.png"))
         assertNull(SeaArtGenerationEvidence.asset("https://img.seaart.ai/jobs/unknown"))
     }
+
+    @Test fun missingOrAmbiguousLabelBlocksTheWholeGridEvenWithFreshEvidence() {
+        val first = "https://img.seaart.ai/jobs/result01.png"
+        val second = "https://img.seaart.ai/jobs/result02.png"
+        val fresh = requireNotNull(SeaArtGenerationEvidence.assetFromLabel(first))
+        for (label in listOf("", " \t　", "画像 4 行2 列2", "result02.png", "$first $second")) {
+            val unresolved = SeaArtGenerationEvidence.assetFromLabel(label)
+            assertNull(label, unresolved)
+            val current = grid(old, fresh, fresh, unresolved)
+            assertNull(SeaArtGenerationEvidence.baseline(current))
+            for (expired in listOf(false, true)) {
+                val result = outcome(current, expired = expired)
+                assertEquals(if (expired) Status.UNKNOWN else Status.WAIT, result.status)
+                assertEquals(emptyList<Asset>(), result.assets)
+                assertNull(SeaArtGenerationEvidence.uniqueDownloadCandidate(result, current))
+            }
+        }
+    }
+
+    @Test fun duplicateUrlsGiveOnlyOneCandidateAndNeverReviveARequestedId() {
+        val url = "https://img.seaart.ai/jobs/result01.png"
+        val fresh = requireNotNull(SeaArtGenerationEvidence.assetFromLabel("$url $url?size=small"))
+        val current = grid(old, fresh, SeaArtGenerationEvidence.assetFromLabel(url))
+        val result = outcome(current)
+        assertEquals(Status.NEW_RESULTS, result.status)
+        assertEquals(listOf(fresh), result.assets)
+        assertEquals(fresh, SeaArtGenerationEvidence.uniqueDownloadCandidate(result, current))
+        assertEquals(Status.WAIT, outcome(current, requested = setOf(fresh.id)).status)
+    }
 }
