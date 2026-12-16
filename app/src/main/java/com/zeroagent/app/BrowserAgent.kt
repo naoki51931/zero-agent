@@ -43,6 +43,11 @@ object BrowserAgent {
         }
 
     suspend fun suggest(apiKey: String, model: String, instruction: String, page: String): BrowserAction =
+        suggest(apiKey, model, instruction, page, actionGateway)
+
+    internal suspend fun suggest(
+        apiKey: String, model: String, instruction: String, page: String, gateway: OpenRouterActionGateway
+    ): BrowserAction =
         withContext(Dispatchers.IO) {
             val system = """Choose ONE safe next browser action from the provided visible page controls. The current URL is authoritative only when explicitly supplied; never guess it. If already on the requested screen, do not suggest navigating to it again. Never invent a button or select a control absent from the inventory. Base your explanation on the exact selected control label, not on generic website knowledge. Click only clickable=true controls and fill only editable=true controls. For fill use a non-sensitive search phrase explicitly given in the task, max 300 characters.
 Return ONLY JSON: {"type":"click|fill|none","selector":"CSS selector","value":"text for fill","explanation":"Japanese explanation"}.
@@ -53,29 +58,35 @@ No automatic submission or external side effects. User must approve each action.
             val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content",
                     "Task: ${instruction.take(1000)}\nPage inventory: ${page.take(11000)}"))
-            val text = when (val result = actionGateway.complete(apiKey, model, messages)) {
+            val text = when (val result = gateway.complete(apiKey, model, messages)) {
                 is OpenRouterActionGateway.Outcome.Content -> result.value.trim()
                 is OpenRouterActionGateway.Outcome.Failed ->
                     error("OpenRouterの操作提案を中止しました（" + result.reason.name + "）。自動再試行は行いません")
             }
-            val candidate = Regex("\\u0060\\u0060\\u0060(?:json)?\\\\s*([\\\\s\\\\S]*?)\\u0060\\u0060\\u0060", RegexOption.IGNORE_CASE)
-                .find(text)?.groupValues?.get(1)?.trim() ?: text
-            val start = candidate.indexOf('{')
-            val end = candidate.lastIndexOf('}')
-            require(start >= 0 && end > start) {
-                "AIの応答に操作データがありません。モデルを変更して再試行してください"
-            }
-            val json = try {
-                JSONObject(candidate.substring(start, end + 1))
-            } catch (e: org.json.JSONException) {
-                error("AIの応答がJSON形式ではありません。モデルを変更して再試行してください")
-            }
-            val type = json.optString("type")
-            val selector = json.optString("selector")
-            val value = json.optString("value")
-            require(type in listOf("click", "fill", "none")) { "AIの操作形式が不正です" }
-            require(type == "none" || Regex("""\[data-za-id="[0-9]+"\]""").matches(selector)) { "操作対象が不正です" }
-            BrowserAction(type, selector, value, json.optString("explanation"))
-
+            parseSuggestion(text)
         }
+
+    internal fun parseSuggestion(text: String): BrowserAction {
+        val candidate = text.trim().removeSurrounding("```json", "```").removeSurrounding("```").trim()
+        val json = try {
+            val tokens = org.json.JSONTokener(candidate)
+            val obj = tokens.nextValue()
+            require(obj is JSONObject && tokens.nextClean() == '\u0000') { "操作データは1件だけ必要です" }
+            obj
+        } catch (_: org.json.JSONException) {
+            error("AIの応答がJSON形式ではありません")
+        }
+        val type = json.opt("type")
+        if (type == "none") return BrowserAction("none", "", "", json.opt("explanation") as? String ?: "")
+        require(type is String && (type == "click" || type == "fill")) { "AIの操作形式が不正です" }
+        val selector = json.opt("selector")
+        require(selector is String && Regex("""\[data-za-id="[0-9]+"\]""").matches(selector)) { "操作対象が不正です" }
+        val explanation = json.opt("explanation")
+        require(explanation is String && explanation.isNotBlank()) { "操作説明が不正です" }
+        val value = if (type == "click" && !json.has("value")) "" else json.opt("value")
+        require(value is String && (type != "fill" || (value.isNotBlank() && value.length <= 300))) {
+            "入力値が不正です"
+        }
+        return BrowserAction(type, selector, value, explanation)
+    }
 }
