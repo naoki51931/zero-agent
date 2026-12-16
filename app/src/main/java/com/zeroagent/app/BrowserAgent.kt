@@ -66,8 +66,12 @@ No automatic submission or external side effects. User must approve each action.
             parseSuggestion(text)
         }
 
+    private val jsonFence = Regex("""```[ \t]*(?:json)?\s*(\{[\s\S]*\})\s*```""", RegexOption.IGNORE_CASE)
+
     internal fun parseSuggestion(text: String): BrowserAction {
-        val candidate = text.trim().removeSurrounding("```json", "```").removeSurrounding("```").trim()
+        val response = text.trim()
+        val candidate = jsonFence.matchEntire(response)?.groupValues?.get(1) ?: response
+        require(candidate.startsWith('{') && candidate.endsWith('}')) { "操作データは1件だけ必要です" }
         val json = try {
             val tokens = org.json.JSONTokener(candidate)
             val obj = tokens.nextValue()
@@ -77,12 +81,11 @@ No automatic submission or external side effects. User must approve each action.
             error("AIの応答がJSON形式ではありません")
         }
         val type = json.opt("type")
-        if (type == "none") return BrowserAction("none", "", "", json.opt("explanation") as? String ?: "")
+        val explanation = json.optString("explanation")
+        if (type == "none") return BrowserAction("none", "", "", explanation)
         require(type is String && (type == "click" || type == "fill")) { "AIの操作形式が不正です" }
         val selector = json.opt("selector")
         require(selector is String && Regex("""\[data-za-id="[0-9]+"\]""").matches(selector)) { "操作対象が不正です" }
-        val explanation = json.opt("explanation")
-        require(explanation is String && explanation.isNotBlank()) { "操作説明が不正です" }
         val value = if (type == "click" && !json.has("value")) "" else json.opt("value")
         require(value is String && (type != "fill" || (value.isNotBlank() && value.length <= 300))) {
             "入力値が不正です"
