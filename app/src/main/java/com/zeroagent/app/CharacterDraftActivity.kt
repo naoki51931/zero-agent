@@ -2,6 +2,8 @@ package com.zeroagent.app
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.content.Intent
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -26,6 +28,18 @@ import org.json.JSONObject
 /** Human-reviewed SeaArt handoff; imported images stay in private app storage. */
 class CharacterDraftActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val diagnostic by lazy { label("") }
+    private val diagnosticHandler = Handler(Looper.getMainLooper())
+    private val diagnosticTimer = SeaArtDiagnosticTimer(
+        draw = {
+            seaArtDiagnostic(LocalSettings(this)::get, System.currentTimeMillis()).also {
+                diagnostic.text = it.text
+            }
+        },
+        post = { callback, delay -> diagnosticHandler.postDelayed(callback, delay) },
+        remove = { diagnosticHandler.removeCallbacks(it) }
+    )
+
     private lateinit var body: LinearLayout
     private lateinit var store: CharacterDraftStore
     private var pendingId: String? = null
@@ -45,6 +59,7 @@ class CharacterDraftActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
+        diagnosticTimer.resume()
         scope.launch {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
@@ -53,7 +68,15 @@ class CharacterDraftActivity : Activity() {
             }
         }
     }
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onPause() {
+        diagnosticTimer.stop()
+        super.onPause()
+    }
+    override fun onDestroy() {
+        diagnosticTimer.stop()
+        scope.cancel()
+        super.onDestroy()
+    }
     private fun label(value: String, size: Float = 15f) = TextView(this).apply {
         text = value; textSize = size; setTextColor(Color.BLACK); setPadding(8, 12, 8, 12)
     }
@@ -65,7 +88,8 @@ class CharacterDraftActivity : Activity() {
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
-        body.addView(label("直近の操作診断: " + LocalSettings(this).get("seaartLastError", "なし")))
+        body.addView(diagnostic)
+        diagnosticTimer.refresh()
         body.addView(button("SeaArt操作ログを表示・更新") {
             val log = LocalSettings(this).get("seaartActionLog")
             android.app.AlertDialog.Builder(this)
@@ -208,11 +232,13 @@ class CharacterDraftActivity : Activity() {
                 } catch (e: Exception) {
                     settings.put("seaartPendingState", "")
                     settings.put("seaartActionLog", settings.get("seaartActionLog") + "Chrome起動失敗: " + e.javaClass.simpleName + "\\n")
+                    diagnosticTimer.refresh()
                     notify("SeaArtを開けません: " + e.message)
                 }
             })
             body.addView(button("SeaArt自動操作を中止") {
                 LocalSettings(this).put("seaartPendingState", "")
+                diagnosticTimer.refresh()
                 notify("SeaArt操作を中止しました")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {
