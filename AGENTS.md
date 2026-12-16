@@ -58,3 +58,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 ### U03 診断表示の回帰確認
 SeaArtDiagnosticTest と SeaArtDiagnosticAndroidTest で認証待ちの期限、中止後、開始失敗、結果不明、通常診断を確認する。空の状態から停止理由や4枚完了を推測しない。計装の合成データと実サービスの結果を区別する。
+
+### U03 表示タイマーの回帰確認
+SeaArtDiagnosticTimerTest で期限・予約数・失効済みコールバックを確認する。CharacterDraftLifecycleTest ではアプリの画面を停止し、遅延した再描画を模擬して再開前後の診断欄を確認する。実際の認証や生成は対象外。
