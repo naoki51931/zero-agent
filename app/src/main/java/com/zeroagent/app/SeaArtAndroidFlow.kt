@@ -137,11 +137,14 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             }
             // Chrome may truncate the address bar. The creation editor also exposes
             // a top model selector and image-generation controls; the home feed does not.
-            val urlConfirmed = nodes.any { label(it).contains("/create/image", true) }
-            val topModel = nodes.any { inHeader(it) &&
+            fun urlConfirmedIn(screen: List<AccessibilityNodeInfo>) = screen.any { label(it).contains("/create/image", true) }
+            val urlConfirmed = urlConfirmedIn(nodes)
+            fun topModelIn(screen: List<AccessibilityNodeInfo>) = screen.any { inHeader(it) &&
                 Regex("(?i).*(GR-Illustrious|モデル|checkpoint|civedgemix|cityedgemix|model).*").matches(label(it)) }
-            val editorControls = nodes.any { it.isVisibleToUser &&
+            val topModel = topModelIn(nodes)
+            fun editorControlsIn(screen: List<AccessibilityNodeInfo>) = screen.any { it.isVisibleToUser &&
                 Regex("(?i).*(Img2Img|再編集|再生成|ライブラリ|アシスタント).*").matches(label(it)) }
+            val editorControls = editorControlsIn(nodes)
             // In SeaArt's mobile editor, the model selector is in the top bar,
             // while creation controls appear below. Chrome's URL node may be
             // truncated, so require both independent visual landmarks.
@@ -286,8 +289,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 state = "awaiting_model_menu"
                 settings.put("seaartPendingState", state)
             }
-            val generationBusy = nodes.any { it.isVisibleToUser &&
+            fun generationBusyIn(screen: List<AccessibilityNodeInfo>) = screen.any { it.isVisibleToUser &&
                 Regex("(?i)^(generating(?: image)?(?:\\.\\.\\.)?|画像を生成中|生成中|作成中)$").matches(label(it)) }
+            val generationBusy = generationBusyIn(nodes)
             val generationFailed = nodes.any { it.isVisibleToUser &&
                 Regex("(?i)^(Generation failed|Image generation failed|画像生成に失敗しました|生成に失敗しました)$").matches(label(it)) }
             fun resultAsset(node: AccessibilityNodeInfo): SeaArtGenerationEvidence.Asset? =
@@ -296,9 +300,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
 
             // No geometry-based identity. One named collection and a complete reported
             // grid are required; missing or virtualized rows do not qualify.
-            fun observedResultGrid(): Pair<SeaArtGenerationEvidence.Grid,
+            fun observedResultGrid(screen: List<AccessibilityNodeInfo> = nodes): Pair<SeaArtGenerationEvidence.Grid,
                     List<Pair<AccessibilityNodeInfo, SeaArtGenerationEvidence.Asset?>>>? {
-                val container = nodes.filter { it.isVisibleToUser && it.collectionInfo != null &&
+                val container = screen.filter { it.isVisibleToUser && it.collectionInfo != null &&
                     Regex("(?i)^(Generation results|Generated images|生成結果|生成した画像)$").matches(label(it)) }
                     .singleOrNull() ?: return null
                 val info = container.collectionInfo ?: return null
@@ -635,9 +639,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             }.map { priceNode ->
                                 val combined = Rect(generateBounds(countNode))
                                 combined.union(generateBounds(priceNode))
-                                combined
+                                Triple(combined, countNode, priceNode)
                             }
-                        }.filter { it.width() < width * 0.65f }
+                        }.filter { it.first.width() < width * 0.65f }
                     // A single credit label may be a narrow text fragment,
                     // but the full clickable button is its nearest ancestor.
                     val credited = labeled.map { node ->
@@ -655,7 +659,32 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         val rect = generateBounds(node)
                         rect.width() * rect.height()
                     }
-                    val pairedBounds = if (generate == null && paired.distinctBy { it.flattenToString() }.size == 1) paired.first() else null
+                    val pairedBounds = if (generate == null && paired.distinctBy { it.first.flattenToString() }.size == 1) paired.first().first else null
+                    // Keep the original winner. Never promote a runner-up or open the
+                    // composer when the selected action fails its evidence check.
+                    fun evidence(node: AccessibilityNodeInfo, refresh: Boolean): SeaArtGenerateGuard.Evidence<AccessibilityNodeInfo>? {
+                        if (refresh && !node.refresh()) return null
+                        var current = node
+                        var container: AccessibilityNodeInfo? = null
+                        var usable = node.isEnabled && inGenerateArea(node)
+                        for (depth in 1..4) {
+                            if (current.isClickable) break
+                            current = current.parent ?: break
+                            if (refresh && !current.refresh()) return null
+                            if (depth == 1) container = current
+                            usable = usable && current.isEnabled && current.isVisibleToUser
+                        }
+                        // A coordinate pair may expose just a shared non-clickable container.
+                        val owner = current.takeIf { it.isClickable } ?: container?.takeIf { generate == null }
+                        return SeaArtGenerateGuard.Evidence(
+                            node, label(node), generateBounds(node).flattenToString(),
+                            owner, owner?.let(::label), owner?.let { generateBounds(it).flattenToString() },
+                            usable, owner?.isClickable == true
+                        )
+                    }
+                    val sources = if (generate != null) labeled else paired.flatMap { listOf(it.second, it.third) }.distinct()
+                    val proof = sources.map { evidence(it, false) ?: return }
+                    if (sources.isNotEmpty() && !SeaArtGenerateGuard.allows(proof, generate)) return
                     trace("generate scan labeled=${labeled.size} fallback=${fallback.size} paired=${paired.size} samples=" +
                         fragments.map(::label).filter { it.contains("⚡") || it.contains("32.") ||
                             it.contains("x1", true) || it.contains("x 1", true) }.distinct().take(6).joinToString(" | ").take(200))
@@ -698,10 +727,41 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         return
                     }
                     val submitBounds = pairedBounds ?: generate?.let(::generateBounds) ?: return
-                    // Persist intent before dispatch: an interruption must not retry the submission.
-                    val accepted = irreversibleStep.run(
-                            setOf("awaiting_generate"), "generation_submission_unknown",
-                            "awaiting_download",
+                    // Compare existing label/fragment evidence only. Never select from a new tree.
+                    fun candidateLabels(screen: List<AccessibilityNodeInfo>) = screen.filter(::inGenerateArea)
+                        .mapNotNull { node ->
+                            val value = label(node)
+                            if (namedPattern.matches(value) || creditPattern.matches(value) ||
+                                multiplier.matches(value) || lightning.matches(value)) {
+                                Triple(node, value, generateBounds(node).flattenToString())
+                            } else null
+                        }
+                    val originalLabels = candidateLabels(nodes)
+                    fun stillValid(): Boolean {
+                        val active = service.rootInActiveWindow ?: return false
+                        if (!active.refresh() || active != root || active.windowId != root.windowId ||
+                            active.packageName?.toString() != "com.android.chrome") return false
+                        val fresh = mutableListOf<AccessibilityNodeInfo>()
+                        fun collect(node: AccessibilityNodeInfo, depth: Int): Boolean {
+                            if (depth > 40 || fresh.size >= 2500) return false
+                            fresh.add(node)
+                            for (i in 0 until node.childCount) {
+                                if (!collect(node.getChild(i) ?: return false, depth + 1)) return false
+                            }
+                            return true
+                        }
+                        if (!collect(active, 0) || fresh.none { label(it).contains("SeaArt", true) } ||
+                            !(urlConfirmedIn(fresh) || (topModelIn(fresh) && editorControlsIn(fresh))) ||
+                            generationBusyIn(fresh)) return false
+                        val gate = SeaArtAuthGate.evaluate(state, "", fresh.asSequence().filter { it.isVisibleToUser }
+                            .map { SeaArtAuthGate.VisibleNode(label(it), it.isPassword) })
+                        if (gate != SeaArtAuthGate.Decision.Continue) return false
+                        return observedResultGrid(fresh)?.first == observed.first &&
+                            candidateLabels(fresh) == originalLabels &&
+                            SeaArtGenerateGuard.unchanged(proof) { evidence(it, true) }
+                    }
+                    val result = SeaArtGenerateGuard.submit(
+                            irreversibleStep,
                             "seaartGenerationBaseline" to baseline.joinToString(","),
                             "seaartGenerationScope" to observed.first.scope,
                             "seaartGenerationSawBusy" to "",
@@ -709,15 +769,25 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             "seaartSelectedAssetId" to "",
                             "seaartExpectedDownloadName" to "",
                             "seaartImportReservation" to "",
-                            "seaartPendingSince" to System.currentTimeMillis().toString()
-                    ) { if (pairedBounds != null) {
-                        val path = Path().apply { moveTo(submitBounds.centerX().toFloat(), submitBounds.centerY().toFloat()) }
-                        service.dispatchGesture(GestureDescription.Builder()
-                            .addStroke(GestureDescription.StrokeDescription(path, 0, 120)).build(), null, null)
-                    } else clickOnce(generate) }
-                    if (accepted == null) return
-                    trace("generate action accepted=$accepted; not yet verified")
-                    if (!accepted) settings.put("seaartLastError", "生成操作の結果が不明です。自動再送は行いません")
+                            "seaartPendingSince" to System.currentTimeMillis().toString(),
+                            valid = ::stillValid
+                    ) {
+                        if (pairedBounds != null) {
+                            val path = Path().apply { moveTo(submitBounds.centerX().toFloat(), submitBounds.centerY().toFloat()) }
+                            service.dispatchGesture(GestureDescription.Builder()
+                                .addStroke(GestureDescription.StrokeDescription(path, 0, 120)).build(), null, null)
+                        } else clickOnce(generate)
+                    }
+                    trace("generate submission=$result")
+                    when (result) {
+                        SeaArtGenerateGuard.Submission.PREFLIGHT_REJECTED ->
+                            settings.put("seaartLastError", "生成前の確認条件が変わったため未送信です")
+                        SeaArtGenerateGuard.Submission.LOCKED ->
+                            settings.put("seaartLastError", "記録後の最終確認で生成操作を中止しました。自動再送は行いません")
+                        SeaArtGenerateGuard.Submission.UNKNOWN ->
+                            settings.put("seaartLastError", "生成操作の結果が不明です。自動再送は行いません")
+                        else -> return
+                    }
                 }
                 "awaiting_download" -> {
                     val expectedScope = settings.get("seaartGenerationScope")
