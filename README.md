@@ -98,3 +98,8 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+### L10 初段 — 手動モデル一覧
+手動更新のみ MainActivity.loadModels → ModelCatalogGateway.fetchModels → 既存 OpenRouterClient.fetchModels に委譲。起動時は従来どおり直接取得。ボタン操作ごとに既存 GET を1回呼び、成功時だけ画面の一覧を置換する。選択・設定保存は従来のまま。新しいキャッシュや鍵・応答の保存はない。
+
+対象 Kotlin のローカル JVM 合成比較3件が合格。Android ビルド、計装、エミュレータ起動、実機の結果は別に扱う。他経路の統合と共通の能力・予算・取消管理は未完了。経路と関連 PR は BUG_TRACKER.md 末尾を参照。

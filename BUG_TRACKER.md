@@ -115,3 +115,18 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### L10 通信統一 — 一部実装、未完了
+基準 main 33a5be554fe5550067cf6104e6a4501e98116140 の README・AGENTS・本台帳を確認。[Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49262516799) push 成功。以下は Android の呼出境界。
+
+|用途|経路と今回の範囲|
+|---|---|
+|カタログ|MainActivity.loadModels の手動時のみ ModelCatalogGateway 経由。起動時と同じ OpenRouterClient.fetchModels が GET /api/v1/models を担当。空白鍵なら Authorization なし、他は trim 後 Bearer。OkHttp 既定設定、解析・重複除去・整列・失敗表示を維持。|
+|企画|MainActivity の初回・更新 → OpenRouterClient.createPlan。別途 CharacterDraftPlanner.select は独自 POST。変更なし。|
+|画像|BrowserAgent.analyzeScreenshot と ResearchVisionReviewer.request がそれぞれ直接 POST。変更なし。|
+|操作案|BrowserAgent.suggest → OpenRouterActionGateway.complete → OkHttpOpenRouterActionTransport。実行を含め変更なし。|
+|検証|BrowserAgent.verifyGoal → OpenRouterGoalVerifier.verify → 同じ操作案ゲート。判定変更なし。|
+
+一覧以外の上記 POST は /api/v1/chat/completions。既存 PR への依存・取り込みなし。#147 は同じ手動更新で掲載・画像入力の判定、厳格解析、古い応答の無効化を加えるため競合候補。#181 は操作案の予算模試、#187 は初回企画の成功応答検証で、いずれも今回の一覧契約外。
+
+ローカル Kotlin 2.0.21 + JUnit 4.13.2 で3件合格。合成応答で宛先・ヘッダー・タイムアウト・毎回1呼出し・整形、HTTP 429・data 欠落、取消例外を直接取得と比較。実通信中の中断は保証しない。ローカル Gradle なし。変更 SHA の CI は PR で別記。計装・エミュ起動・実機はローカル未実施。残件は他経路の移行、能力・構造化出力・取消・時間・トークン・料金上限の共通管理。

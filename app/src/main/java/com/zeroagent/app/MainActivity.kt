@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.zeroagent.app.openrouter.ModelCatalogGateway
 import com.zeroagent.app.openrouter.OpenRouterClient
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
@@ -34,6 +35,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val openRouter = remember { OpenRouterClient() }
+    val manualCatalog = remember(openRouter) { ModelCatalogGateway(openRouter) }
     val providers = listOf("OpenAI", "Gemini", "Claude", "Grok", "その他")
     val reasoningOptions = listOf("low", "medium", "high")
     var status by remember { mutableStateOf("READY") }
@@ -213,11 +215,11 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
 
-    suspend fun loadModels() {
+    suspend fun loadModels(manual: Boolean = false) {
         status = "MODELS LOADING"
         modelLoadMessage = "OpenRouterからモデル一覧を取得中…"
         try {
-            val loaded = openRouter.fetchModels(apiKey)
+            val loaded = if (manual) manualCatalog.fetchModels(apiKey) else openRouter.fetchModels(apiKey)
             models = loaded
             modelLoadMessage = "${loaded.size}件のモデルを取得しました"
             status = "READY"
@@ -307,7 +309,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 HorizontalDivider()
                 Text("OpenRouter AI", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
+                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels(manual = true) } }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (status == "MODELS LOADING") "取得中…" else "最新モデル一覧を再取得")
                 }
                 Text(modelLoadMessage, style = MaterialTheme.typography.bodySmall)
