@@ -24,10 +24,11 @@ object SeaArtDownloadImporter {
         val since = settings.get("seaartDownloadIntentAt").toLongOrNull() ?: 0L
         val expectedName = settings.get("seaartExpectedDownloadName")
         val assetId = settings.get("seaartSelectedAssetId")
-        if (id.isBlank() || state != "download_requested" || since <= 0L || expectedName.isBlank() || assetId.isBlank() ||
-            assetId !in settings.get("seaartRequestedAssetIds").split(','))
-            return@withContext Result("not_pending")
-        if (settings.get("seaartImportReservation") == assetId) return@withContext Result("copy_outcome_unknown")
+        SeaArtImportGate.refusal(
+            id, state, since, expectedName, assetId,
+            settings.get("seaartRequestedAssetIds"), settings.get("seaartImportReservation"),
+            settings.get("seaartImagesInRound").toIntOrNull()
+        )?.let { return@withContext Result(it) }
         val rawTree = settings.get("seaartDownloadTree")
         if (rawTree.isBlank()) return@withContext Result("permission_needed")
         val tree = Uri.parse(rawTree)
