@@ -12,7 +12,7 @@ class DraftPositionTest {
     }
 
     private val unknown = DraftPosition("中断位置は情報不足")
-    private val ready = DraftPosition("ready_for_post_review", "画像保存済み・次工程の投稿レビュー待ち。自動投稿は行いません。")
+    private val reference = DraftPosition("画像参照あり（ファイル未確認）", "投稿前に画像と文章を手動で確認してください。自動投稿は行いません。")
 
     @Test fun reloadKeepsReviewWithItsOwner() {
         val result = reload("""[
@@ -23,7 +23,17 @@ class DraftPositionTest {
              "image_paths":["/fake/draft_4_1.img","/fake/draft_4_2.img"]},
             {"id":"5","status":"awaiting_image"}
         ]""")
-        assertEquals(listOf(DraftPosition("awaiting_image"), ready, unknown, unknown, ready), result)
+        assertEquals(listOf(DraftPosition("awaiting_image"), reference, unknown, unknown, reference), result)
+    }
+
+    @Test fun matchingNamesOnlyEstablishReferences() {
+        // Synthetic strings only. No file is created or inspected.
+        val result = reload("""[
+            {"id":"7","status":"ready_for_post_review","image_path":"/fictional/character_drafts/draft_7.png"},
+            {"id":"8","status":"ready_for_post_review","image_path":"/outside/draft_8_1.img",
+             "image_paths":["/outside/draft_8_1.img"]}
+        ]""")
+        assertEquals(listOf(reference, reference), result)
     }
 
     @Test fun ambiguousRecordsCannotSupplyAPosition() {

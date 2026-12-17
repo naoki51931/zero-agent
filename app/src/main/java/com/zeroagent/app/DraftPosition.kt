@@ -26,7 +26,7 @@ internal fun draftPosition(row: JSONObject, uniqueIds: Set<String>): DraftPositi
     } else if (path.substringAfterLast('/') != "draft_$id.png") {
         return unknown
     }
-    return DraftPosition("ready_for_post_review", "画像保存済み・次工程の投稿レビュー待ち。自動投稿は行いません。")
+    return DraftPosition("画像参照あり（ファイル未確認）", "投稿前に画像と文章を手動で確認してください。自動投稿は行いません。")
 }
 
 internal fun uniqueDraftIds(rows: JSONArray): Set<String> =
