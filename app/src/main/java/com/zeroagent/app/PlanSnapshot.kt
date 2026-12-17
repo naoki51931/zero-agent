@@ -8,9 +8,11 @@ internal data class PlanSnapshot(val body: String, val title: String, val draft:
         "lastPlanTitle" to title,
         "planFollowupDraft" to draft
     )
-    fun applyTo(prefs: SharedPreferences) {
+
+    fun applyTo(prefs: SharedPreferences, vararg otherSettings: Pair<String, String>) {
         val edit = prefs.edit()
         entries().forEach { (name, value) -> edit.putString(name, value) }
+        otherSettings.forEach { (name, value) -> edit.putString(name, value) }
         edit.apply()
     }
 }

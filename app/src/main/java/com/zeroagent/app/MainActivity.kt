@@ -183,13 +183,11 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
         backupMessage = ""
         try {
             val plan = PlanSnapshot(result, planTitle, followupAnswer)
-            if (!settings.putAllDurably(
-                    "objective" to objective, *plan.entries(), "apiKey" to apiKey,
-                    "model" to model, "provider" to provider, "reasoning" to reasoning, "mode" to mode
-                )) {
-                backupMessage = "端末内の保存を確認できませんでした"
-                return
-            }
+            // The picker needs in-process visibility only. Export completion is reported above.
+            settings.applyPlan(
+                plan, "objective" to objective, "apiKey" to apiKey, "model" to model,
+                "provider" to provider, "reasoning" to reasoning, "mode" to mode
+            )
             exportBackup.launch("zero-agent-settings.json")
         } catch (e: java.util.concurrent.CancellationException) {
             throw e
