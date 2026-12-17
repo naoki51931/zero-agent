@@ -85,8 +85,9 @@ class CharacterDraftActivity : Activity() {
         })
         body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
-        if (handoff.get("seaartPendingState") == "x_post_review_pending") {
-            body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
+        val pendingState = handoff.get("seaartPendingState")
+        draftCompletionMessage(pendingState)?.let { body.addView(label(it, 18f)) }
+        if (pendingState == "x_post_review_pending") {
             body.addView(button("X投稿画面を開く（投稿前に確認）") {
                 val uris = handoff.get("seaartPostCopyUris").split("|")
                     .filter { it.isNotBlank() }.take(4).map(Uri::parse)
