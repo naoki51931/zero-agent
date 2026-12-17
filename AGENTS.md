@@ -58,3 +58,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 ### E15 / E03 表示判定の境界
 draftCompletionMessage は ResultVerifier への段階移行候補。戻り値は表示専用とし、保存成功の証拠や投稿・再開の許可には使わない。下書き単位の ready_for_post_review と全体の完了文は別々に比較する。
+
+### E03 保存記録の読み方
+seaartPostCopyUris は開始後の全セットにわたる投稿用コピーの URI 列。重複排除はなく、ボタンは空白を除いた先頭4件を使う。seaartXHandoffReady は最終取込時の下書き ID で、個々の URI の所属を示さない。image_paths には過去分・手動分も入り、旧 image_path は直近の1件。空・重複・別下書き・過去の記録を今回の4枚の証拠にしない。
