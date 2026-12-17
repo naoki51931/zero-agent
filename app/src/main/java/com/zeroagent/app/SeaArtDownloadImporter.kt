@@ -12,7 +12,12 @@ import java.io.IOException
 
 /** Uses a user-granted SAF directory, never broad storage permissions. */
 object SeaArtDownloadImporter {
-    data class Result(val status: String, val detail: String = "")
+    data class Result(
+        val status: String,
+        val detail: String = "",
+        // Display only. Never reconstruct this from saved settings.
+        val finalDraftId: String? = null
+    )
 
     private val importerMutex = Mutex()
     suspend fun scan(context: Context): Result = importerMutex.withLock { scanOnce(context) }
@@ -121,7 +126,7 @@ object SeaArtDownloadImporter {
             settings.put("seaartPendingState", if (completed < total) "awaiting_generate" else "x_post_review_pending")
             if (completed >= total) settings.put("seaartXHandoffReady", id)
             settings.put("seaartImportedFilename", name)
-            Result("imported", copyName)
+            roundImportResult(id, copyName, imagesInRound, completed, total)
         } catch (e: SecurityException) {
             Result("permission_needed")
         } catch (e: Exception) {
@@ -129,3 +134,10 @@ object SeaArtDownloadImporter {
         }
     }
 }
+
+internal fun roundImportResult(
+    id: String, copyName: String, imagesInRound: Int, completed: Int, total: Int
+) = SeaArtDownloadImporter.Result(
+    "imported", copyName,
+    finalDraftId = id.takeIf { imagesInRound == 4 && completed == total && total in 1..20 }
+)
