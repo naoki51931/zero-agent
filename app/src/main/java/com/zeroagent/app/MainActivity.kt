@@ -94,11 +94,9 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
-            try {
+            archiveMessage = backupExportResult("調査ZIP") {
                 val images = ResearchArchive.export(context, uri)
-                archiveMessage = "調査ZIPを保存しました（画像 $images 枚）。アンインストール前にファイルを確認してください"
-            } catch (e: Exception) {
-                archiveMessage = "調査ZIP保存失敗: " + (e.message ?: "不明なエラー")
+                "調査ZIPを保存しました（画像 $images 枚）。アンインストール前にファイルを確認してください"
             }
         }
     }
@@ -153,13 +151,11 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            try {
+            researchBackupMessage = backupExportResult("調査DB") {
                 context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
                     output.write(researchStore.exportJson().toString(2).toByteArray(Charsets.UTF_8))
                 } ?: error("Cannot open destination")
-                researchBackupMessage = "調査DBを保存しました。アンインストール前にファイルを確認してください"
-            } catch (e: Exception) {
-                researchBackupMessage = "調査DB保存失敗: " + (e.message ?: "不明なエラー")
+                "調査DBを保存しました。アンインストール前にファイルを確認してください"
             }
         }
     }
@@ -182,11 +178,9 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
-            try {
+            backupMessage = backupExportResult("設定バックアップ") {
                 SettingsBackup.export(context, uri, backupPassword, settings)
-                backupMessage = "暗号化バックアップを保存しました"
-            } catch (e: Exception) {
-                backupMessage = "保存失敗: ${e.message ?: "不明なエラー"}"
+                "暗号化バックアップを保存しました"
             }
         }
     }
