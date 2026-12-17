@@ -404,6 +404,15 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                             Text("この企画をアプリ内ブラウザで進める")
                         }
                     }
+                } else if (followupAnswer.isNotBlank()) {
+                    var showUnlinkedAnswer by remember(followupAnswer) { mutableStateOf(false) }
+                    OutlinedButton(onClick = { showUnlinkedAnswer = !showUnlinkedAnswer }) {
+                        Text(if (showUnlinkedAnswer) "下書きを閉じる" else "未関連付けの回答下書きを確認")
+                    }
+                    if (showUnlinkedAnswer) {
+                        Text("未関連付けの回答下書き（読み取り専用）")
+                        Text(followupAnswer)
+                    }
                 }
                 if (guideMessage.isNotBlank()) Text(guideMessage)
 
