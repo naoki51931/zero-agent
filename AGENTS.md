@@ -58,3 +58,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 ### U04　初回表示の確認範囲
 通常起動の MainActivity、既存パネルからの XResearchResultsActivity.showResults、CharacterDraftActivity.onCreate → render を分けて追う。合成状態は正常な行、空配列、読込失敗、非オブジェクト、未知の status を別々に用意し、配列長と表示行数を比較する。初回表示の調査では onResume の取込処理やボタン操作を実行しない。企画の回答下書き、#173 の結果不明案内、#186 の認証待ち識別は別に扱う。
+
+### U04 追補　生成案一覧の回帰試験（#212）
+`gradle :app:testDebugUnitTest --tests com.zeroagent.app.CharacterDraftDisplayTest` で読取後の表示を確認する。CharacterDraftDisplay.rows と同じ一覧から件数を求め、旧形式や未知の status も JSONObject なら逆順で残す。#110・#142 の読込失敗時の中断、#197 の showDrafts と保存結果通知を統合する際は、読込成功後の見出しと行にだけこの処理を適用する。
