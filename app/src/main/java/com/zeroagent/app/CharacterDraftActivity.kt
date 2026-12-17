@@ -21,6 +21,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 /** Human-reviewed SeaArt handoff; imported images stay in private app storage. */
@@ -41,15 +45,15 @@ class CharacterDraftActivity : Activity() {
         }
         scroll.addView(body)
         setContentView(scroll)
-        render()
     }
     override fun onResume() {
         super.onResume()
         scope.launch {
+            if (!refresh(keepEdits = true)) return@launch
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
                 notify("SeaArt画像を投稿待ちへ自動登録: " + result.detail)
-                render()
+                refresh()
             }
         }
     }
@@ -61,9 +65,35 @@ class CharacterDraftActivity : Activity() {
         text = value; setOnClickListener { action() }
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    private fun render() {
+    private suspend fun readDrafts() = try { withContext(Dispatchers.IO) { store.list() } } catch (_: DraftManifest.Unavailable) {
+        notify("保存済み生成案を読み取れません。元のファイルは保持されています")
+        null
+    }
+    private var editable = false
+    private val refreshLock = Mutex()
+    private suspend fun refresh(keepEdits: Boolean = false): Boolean = refreshLock.withLock {
+        val screen = withContext(Dispatchers.IO) { store.screen() }
+        if (!keepEdits || !editable || screen !is DraftScreen.Editable) render(screen)
+        editable
+    }
+
+    private fun render(screen: DraftScreen) {
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
+        editable = screen is DraftScreen.Editable
+        val drafts = when (screen) {
+            DraftScreen.Failed -> {
+                body.addView(label("保存済み生成案の読み込みに失敗しました。更新できません。"))
+                return
+            }
+            is DraftScreen.Preview -> {
+                body.addView(label("閲覧専用（データに不備があるため更新できません）"))
+                body.addView(label(screen.heading, 18f))
+                screen.titles.forEach { body.addView(label(it)) }
+                return
+            }
+            is DraftScreen.Editable -> screen.display
+        }
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
         body.addView(label("直近の操作診断: " + LocalSettings(this).get("seaartLastError", "なし")))
         body.addView(button("SeaArt操作ログを表示・更新") {
@@ -95,26 +125,28 @@ class CharacterDraftActivity : Activity() {
                     return@button
                 }
                 val draftId = handoff.get("seaartPendingId")
-                val drafts = store.list()
-                val draft = (0 until drafts.length()).mapNotNull { drafts.optJSONObject(it) }
-                    .firstOrNull { it.optString("id") == draftId }
-                val caption = draft?.optString("caption").orEmpty().take(280)
-                val share = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
-                    type = "image/*"
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    putExtra(Intent.EXTRA_TEXT, caption)
-                    if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris.single())
-                    else putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-                    clipData = ClipData.newUri(contentResolver, "SeaArt post image", uris.first()).apply {
-                        uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                scope.launch {
+                    val drafts = readDrafts() ?: return@launch
+                    val draft = (0 until drafts.length()).mapNotNull { drafts.optJSONObject(it) }
+                        .firstOrNull { it.optString("id") == draftId }
+                    val caption = draft?.optString("caption").orEmpty().take(280)
+                    val share = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = "image/*"
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        putExtra(Intent.EXTRA_TEXT, caption)
+                        if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris.single())
+                        else putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                        clipData = ClipData.newUri(contentResolver, "SeaArt post image", uris.first()).apply {
+                            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                        }
+                        setPackage("com.twitter.android")
                     }
-                    setPackage("com.twitter.android")
-                }
-                try {
-                    startActivity(share)
-                } catch (_: android.content.ActivityNotFoundException) {
-                    share.setPackage(null)
-                    startActivity(Intent.createChooser(share, "Xへ画像を共有"))
+                    try {
+                        startActivity(share)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        share.setPackage(null)
+                        startActivity(Intent.createChooser(share, "Xへ画像を共有"))
+                    }
                 }
             })
             body.addView(label("Xで投稿ボタンを押すまでは公開されません。画像が5枚以上ある場合は最初の4枚を共有します。"))
@@ -137,7 +169,7 @@ class CharacterDraftActivity : Activity() {
                     "not_found" -> "条件に合うSeaArt画像がまだありません"
                     else -> "照合結果: " + result.status
                 })
-                render()
+                refresh()
             }
         })
         body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）") {
@@ -148,17 +180,18 @@ class CharacterDraftActivity : Activity() {
             }
             scope.launch {
                 try {
+                    if (readDrafts() == null) return@launch
                     val observations = ResearchEvidenceStore(this@CharacterDraftActivity).use { it.imageLikes() }
                     val draft = CharacterDraftPlanner.select(settings, observations)
-                    store.add(draft)
-                    render()
+                    withContext(Dispatchers.IO) { store.add(draft) }
+                    refresh()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) { notify("キャラ選択失敗: " + e.message.orEmpty().take(130)) }
             }
         })
-        val rows = store.list()
-        body.addView(label("保存済み生成案: " + rows.length() + " 件", 18f))
-        for (i in rows.length() - 1 downTo 0) {
-            val row = rows.optJSONObject(i) ?: continue
+        body.addView(label(drafts.heading, 18f))
+        for (row in drafts.rows) {
             val id = row.optString("id")
             body.addView(label(row.optString("title") + " / " + row.optString("status"), 18f))
             body.addView(label(row.optString("rationale")))
@@ -179,8 +212,19 @@ class CharacterDraftActivity : Activity() {
             body.addView(modelInput)
             body.addView(loraInput)
             body.addView(button("モデル・LoRAを保存") {
-                store.updateGenerationSettings(id, modelInput.text.toString(), loraInput.text.toString())
-                notify("モデル・LoRA設定を保存しました")
+                if (!modelInput.isEnabled) return@button
+                val model = modelInput.text.toString()
+                val lora = loraInput.text.toString()
+                modelInput.isEnabled = false
+                loraInput.isEnabled = false
+                scope.launch {
+                    try {
+                        saveDraftSettings(model, lora, { m, l -> store.updateGenerationSettings(id, m, l) }, ::notify)
+                    } finally {
+                        modelInput.isEnabled = true
+                        loraInput.isEnabled = true
+                    }
+                }
             })
             val repeatInput = EditText(this).apply { hint = "生成回数（1〜20）"; inputType = InputType.TYPE_CLASS_NUMBER; setText("1") }
             body.addView(repeatInput)
@@ -238,6 +282,15 @@ class CharacterDraftActivity : Activity() {
     @Deprecated("Legacy document picker callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        scope.launch { handleResult(requestCode, resultCode, data) }
+    }
+
+    private suspend fun handleResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (withContext(Dispatchers.IO) { store.screen() } !is DraftScreen.Editable) {
+            pendingId = null
+            refresh()
+            return
+        }
         if (requestCode == 102 && resultCode == RESULT_OK) {
             val tree = data?.data ?: return
             try {
@@ -253,10 +306,12 @@ class CharacterDraftActivity : Activity() {
         pendingId = null
         val uri = data?.data ?: return
         try {
-            if (store.attachImage(id, uri)) {
+            if (withContext(Dispatchers.IO) { store.attachImage(id, uri) }) {
                 notify("画像を端末内に保存しました。投稿準備完了")
-                render()
-            }
+                refresh()
+            } else notify("画像を保存できませんでした")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) { notify("画像保存失敗: " + e.message.orEmpty().take(100)) }
     }
 }
