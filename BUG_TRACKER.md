@@ -115,3 +115,88 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+
+### U05 手動画像AI判定の終了表示（部分調査）
+
+U05 部分調査。main 33a5be554fe5550067cf6104e6a4501e98116140（[Android Build 成功](https://github.com/naoki51931/zero-agent/actions/runs/49262516799)）から独立。#166 の初回企画生成は対象外。
+
+手動画像AI判定のコールバックとボタン条件を抜き出した単独JVM試験で、成功・待機中のジョブ取消・タイムアウト例外・一般例外の全てで確認中表示が解消し、再操作可能。取消時は既存の失敗表示。残留未再現のため文書追記のみ。試験は通常CI外。通信、実機、Compose描画、実際の通信中断は未検証。
+
+重要度は暫定で中。MainActivity.kt の chooseVisionScreenshot の if ブロックと enabled 式をそのまま使用。Compose 状態は変数、判定器は CompletableDeferred に置換。画像選択取消で開始せず、待機中は確認中・ボタン無効・二重受付なし。取消後の遅延成功も反映されなかった。ジョブ開始前の破棄、画面再生成、実時間の期限判定は対象外。U05 全体は未完了。
+
+以下を Probe.kt に保存。JVM 21、Kotlin 2.1.20、kotlinx-coroutines-core-jvm 1.8.0 で実行。依存 jar を同じディレクトリに置く。
+
+```sh
+kotlinc Probe.kt -cp kotlinx-coroutines-core-jvm-1.8.0.jar -include-runtime -d probe.jar
+java -cp probe.jar:kotlinx-coroutines-core-jvm-1.8.0.jar ProbeKt
+```
+
+```kotlin
+import kotlinx.coroutines.*
+import java.net.SocketTimeoutException
+
+val context = Unit
+val apiKey = "fixture"
+val model = "fixture"
+val objective = "fixture"
+val visionQuery = "fixture"
+var visionReviewBusy = false
+var visionReviewStatus = ""
+lateinit var response: CompletableDeferred<String>
+var calls = 0
+class ResearchVisionReviewer(context: Unit) {
+    suspend fun review(vararg args: String): String {
+        calls++
+        return response.await()
+    }
+}
+fun main() = runBlocking {
+    val scope = this
+    fun enabled() = !visionReviewBusy && apiKey.isNotBlank() && model.isNotBlank() && visionQuery.isNotBlank()
+    fun pick(uri: String?) {
+        if (uri != null && !visionReviewBusy) {
+            visionReviewBusy = true
+            visionReviewStatus = "画像をAIで確認中（選択した画像はOpenRouterに送信されます）"
+            scope.launch {
+                try {
+                    visionReviewStatus = ResearchVisionReviewer(context).review(
+                        apiKey, model, objective, visionQuery, uri.toString())
+                    visionReviewStatus = "画面単位のAI参考判定（投稿の検証済み扱いにはしません）: " + visionReviewStatus
+                } catch (e: Exception) {
+                    visionReviewStatus = "画像AI判定失敗: " + (e.message ?: "不明なエラー")
+                } finally { visionReviewBusy = false }
+            }
+        }
+    }
+    pick(null)
+    check(enabled() && visionReviewStatus.isEmpty() && calls == 0)
+    for (event in listOf("success", "cancel", "timeout", "failure")) {
+        response = CompletableDeferred()
+        val before = calls
+        pick("fixture")
+        pick("duplicate")
+        yield()
+        check(calls == before + 1 && !enabled() && visionReviewBusy)
+        check(visionReviewStatus.contains("確認中"))
+        val job = coroutineContext.job.children.single()
+        when (event) {
+            "success" -> response.complete("OK")
+            "cancel" -> job.cancel(CancellationException(event))
+            "timeout" -> response.completeExceptionally(SocketTimeoutException(event))
+            else -> response.completeExceptionally(IllegalStateException(event))
+        }
+        job.join()
+        if (event == "cancel") {
+            check(job.isCancelled)
+            response.complete("late")
+            yield()
+        }
+        check(!visionReviewBusy && enabled() && "確認中" !in visionReviewStatus)
+        check(visionReviewStatus == if (event == "success")
+            "画面単位のAI参考判定（投稿の検証済み扱いにはしません）: OK"
+            else "画像AI判定失敗: " + event)
+        println("$event $visionReviewStatus")
+    }
+}
+```
