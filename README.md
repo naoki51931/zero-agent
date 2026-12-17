@@ -98,3 +98,6 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+## T10 公開管理
+上記の android.yml の説明を更新。この変更の適用後は main push、main 宛て PR、通常の手動実行のいずれも JVM 試験と debug APK の作成・成果物保存まで。マージしても配布用 APK と latest-build は更新されない。
