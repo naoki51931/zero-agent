@@ -19,17 +19,17 @@ object SeaArtDownloadImporter {
 
     private suspend fun scanOnce(context: Context): Result = withContext(Dispatchers.IO) {
         val settings = LocalSettings(context)
-        val id = settings.get("seaartPendingId")
-        val state = settings.get("seaartPendingState")
-        val since = settings.get("seaartDownloadIntentAt").toLongOrNull() ?: 0L
-        val expectedName = settings.get("seaartExpectedDownloadName")
-        val assetId = settings.get("seaartSelectedAssetId")
-        if (id.isBlank() || state != "download_requested" || since <= 0L || expectedName.isBlank() || assetId.isBlank() ||
-            assetId !in settings.get("seaartRequestedAssetIds").split(','))
-            return@withContext Result("not_pending")
-        if (settings.get("seaartImportReservation") == assetId) return@withContext Result("copy_outcome_unknown")
-        val rawTree = settings.get("seaartDownloadTree")
-        if (rawTree.isBlank()) return@withContext Result("permission_needed")
+        val record = try {
+            SeaArtImportRecord.read(settings::readString)
+        } catch (_: ClassCastException) {
+            return@withContext Result("copy_outcome_unknown")
+        }
+        record.refusal()?.let { return@withContext Result(it) }
+        val id = record.id
+        val since = record.since
+        val expectedName = record.expectedName
+        val assetId = record.assetId
+        val rawTree = record.tree
         val tree = Uri.parse(rawTree)
         if (context.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission && it.isWritePermission })
             return@withContext Result("permission_needed")
@@ -107,14 +107,13 @@ object SeaArtDownloadImporter {
             val previousUris = settings.get("seaartPostCopyUris")
             settings.put("seaartPostCopyUris", listOf(previousUris, copyUri.toString()).filter { it.isNotBlank() }.joinToString("|"))
             settings.put("seaartImportedNames", (used + name).joinToString("\\n"))
-            val imagesInRound = (settings.get("seaartImagesInRound").toIntOrNull() ?: 0) + 1
-            settings.put("seaartImagesInRound", imagesInRound.toString())
+            val imagesInRound = record.recordSavedImage(settings::readString, settings::put)
+                ?: return@withContext Result("copy_outcome_unknown")
             if (imagesInRound < 4) {
                 settings.put("seaartPendingState", "awaiting_download")
                 settings.put("seaartImportedFilename", name)
                 return@withContext Result("image_saved", "Saved $imagesInRound / 4")
             }
-            settings.put("seaartImagesInRound", "0")
             val completed = (settings.get("seaartRepeatCompleted").toIntOrNull() ?: 0) + 1
             val total = (settings.get("seaartRepeatTotal").toIntOrNull() ?: 1).coerceIn(1, 20)
             settings.put("seaartRepeatCompleted", completed.toString())

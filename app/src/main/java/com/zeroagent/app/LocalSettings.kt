@@ -16,6 +16,8 @@ class LocalSettings(context: Context) {
 
     fun get(name: String, fallback: String = ""): String = prefs.getString(name, fallback) ?: fallback
 
+    internal fun readString(name: String): String? = prefs.getString(name, null)
+
     /** Persist the guard before issuing a non-idempotent external UI action. */
     fun putAllDurably(vararg values: Pair<String, String>): Boolean {
         val edit = prefs.edit()
