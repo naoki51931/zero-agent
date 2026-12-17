@@ -74,17 +74,6 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var balance by remember { mutableLongStateOf(wallet.getBalanceSats()) }
     var backupPassword by remember { mutableStateOf("") }
     var backupMessage by remember { mutableStateOf("") }
-    fun saveCurrentPlanToSettings() {
-        settings.put("objective", objective)
-        settings.put("lastPlan", result)
-        settings.put("lastPlanTitle", planTitle)
-        settings.put("planFollowupDraft", followupAnswer)
-        settings.put("apiKey", apiKey)
-        settings.put("model", model)
-        settings.put("provider", provider)
-        settings.put("reasoning", reasoning)
-        settings.put("mode", mode)
-    }
     val researchStore = remember { ResearchQueryStore(context) }
     var researchBackupMessage by remember { mutableStateOf("") }
     val evidenceStore = remember { ResearchEvidenceStore(context) }
@@ -190,6 +179,22 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
             }
         }
     }
+    fun startPlanExport() {
+        backupMessage = ""
+        try {
+            val plan = PlanSnapshot(result, planTitle, followupAnswer)
+            // The picker needs in-process visibility only. Export completion is reported above.
+            settings.applyPlan(
+                plan, "objective" to objective, "apiKey" to apiKey, "model" to model,
+                "provider" to provider, "reasoning" to reasoning, "mode" to mode
+            )
+            exportBackup.launch("zero-agent-settings.json")
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            backupMessage = "保存を開始できませんでした"
+        }
+    }
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
@@ -234,9 +239,16 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     LaunchedEffect(model) { settings.put("model", model) }
     LaunchedEffect(reasoning) { settings.put("reasoning", reasoning) }
     LaunchedEffect(objective) { settings.put("objective", objective) }
-    LaunchedEffect(result) { settings.put("lastPlan", result) }
-    LaunchedEffect(planTitle) { settings.put("lastPlanTitle", planTitle) }
-    LaunchedEffect(followupAnswer) { settings.put("planFollowupDraft", followupAnswer) }
+    val planSnapshot = PlanSnapshot(result, planTitle, followupAnswer)
+    LaunchedEffect(planSnapshot) {
+        try {
+            settings.applyPlan(planSnapshot)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            backupMessage = "企画の自動保存に失敗しました"
+        }
+    }
     LaunchedEffect(Unit) { if (result.isNotBlank()) guideSteps = stepsFromPlan(result) }
 
     LaunchedEffect(Unit) { loadModels() }
@@ -348,10 +360,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 enabled = backupPassword.length >= 12,
-                                onClick = {
-                                    saveCurrentPlanToSettings()
-                                    exportBackup.launch("zero-agent-settings.json")
-                                },
+                                onClick = { startPlanExport() },
                                 modifier = Modifier.weight(1f)
                             ) { Text("企画を保存") }
                             OutlinedButton(
@@ -419,7 +428,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 )
                 Button(
                     enabled = backupPassword.length >= 12,
-                    onClick = { saveCurrentPlanToSettings(); exportBackup.launch("zero-agent-settings.json") },
+                    onClick = { startPlanExport() },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("外部ファイルに暗号化保存") }
                 OutlinedButton(

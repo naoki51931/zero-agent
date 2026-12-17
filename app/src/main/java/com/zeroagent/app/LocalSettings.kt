@@ -16,6 +16,9 @@ class LocalSettings(context: Context) {
 
     fun get(name: String, fallback: String = ""): String = prefs.getString(name, fallback) ?: fallback
 
+    internal fun applyPlan(plan: PlanSnapshot, vararg otherSettings: Pair<String, String>) =
+        plan.applyTo(prefs, *otherSettings)
+
     /** Persist the guard before issuing a non-idempotent external UI action. */
     fun putAllDurably(vararg values: Pair<String, String>): Boolean {
         val edit = prefs.edit()
