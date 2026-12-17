@@ -156,11 +156,13 @@ class CharacterDraftActivity : Activity() {
             }
         })
         val rows = store.list()
+        val uniqueIds = uniqueDraftIds(rows)
         body.addView(label("保存済み生成案: " + rows.length() + " 件", 18f))
         for (i in rows.length() - 1 downTo 0) {
             val row = rows.optJSONObject(i) ?: continue
             val id = row.optString("id")
-            body.addView(label(row.optString("title") + " / " + row.optString("status"), 18f))
+            val position = draftPosition(row, uniqueIds)
+            body.addView(label(row.optString("title") + " / " + position.status, 18f))
             body.addView(label(row.optString("rationale")))
             body.addView(label("生成プロンプト:\n" + row.optString("prompt")))
             body.addView(label("除外プロンプト:\n" + row.optString("negative_prompt")))
@@ -230,9 +232,7 @@ class CharacterDraftActivity : Activity() {
                     addCategory(Intent.CATEGORY_OPENABLE)
                 }, 101)
             })
-            if (row.optString("status") == "ready_for_post_review") {
-                body.addView(label("画像保存済み・次工程の投稿レビュー待ち。自動投稿は行いません。"))
-            }
+            position.review?.let { body.addView(label(it)) }
         }
     }
     @Deprecated("Legacy document picker callback")
