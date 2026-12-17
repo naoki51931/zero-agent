@@ -234,7 +234,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
 
-    fun requestPlan(goal: String, followup: Boolean = false) {
+    fun requestPlan(goal: String, submittedAnswer: String? = null) {
         // Register ownership in the click handler before any lifecycle event can intervene.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             status = "PLANNING"
@@ -250,7 +250,8 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 guideSteps = stepsFromPlan(plan)
                 planExpanded = true
                 status = "PLAN READY"
-                guideMessage = if (followup) "" else "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                if (shouldClearFollowup(submittedAnswer, followupAnswer)) followupAnswer = ""
+                guideMessage = if (submittedAnswer != null) "" else "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
                 browserOpen = true
             }
         }
@@ -419,12 +420,12 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Button(
                             enabled = followupAnswer.isNotBlank() && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
                             onClick = {
-                                val answer = followupAnswer.trim()
+                                val answer = followupAnswer
                                 val previousPlan = result.take(6000)
                                 val refinedGoal = objective + "\n\n前回の企画・AIの質問:\n" + previousPlan +
-                                    "\n\nユーザーからの回答・追加指示:\n" + answer +
+                                    "\n\nユーザーからの回答・追加指示:\n" + answer.trim() +
                                     "\n\n上記の回答を踏まえて、具体的な次のアクションを含む更新版企画を作成してください。"
-                                requestPlan(refinedGoal, followup = true)
+                                requestPlan(refinedGoal, submittedAnswer = answer)
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("回答を送って企画を更新") }

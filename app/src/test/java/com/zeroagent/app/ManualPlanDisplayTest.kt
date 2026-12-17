@@ -73,4 +73,37 @@ class ManualPlanDisplayTest {
         assertFalse(display.leave())
         assertTrue(events.isEmpty())
     }
+
+    @Test fun onlySuccessfulUneditedFollowupClearsDraft() = runBlocking {
+        val original = "  answer  "
+        suspend fun finish(submitted: String?, current: String, plan: String): String {
+            var draft = current
+            display.request(load = { plan }, failed = {}) {
+                if (shouldClearFollowup(submitted, draft)) draft = ""
+            }
+            return draft
+        }
+        assertEquals("", finish(original, original, "updated"))
+        assertEquals(original, finish(null, original, "initial"))
+        assertEquals("answer", finish(original, "answer", "updated"))
+        assertEquals(original, finish(original, original, "  "))
+    }
+
+    @Test fun editThenRestoreSameTextStillInvalidatesDelivery() = runBlocking {
+        val reply = CompletableDeferred<String>()
+        var draft = "answer"
+        val submitted = draft
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            display.request(load = { reply.await() }, failed = { fail() }) {
+                if (shouldClearFollowup(submitted, draft)) draft = ""
+            }
+        }
+        display.leave()
+        draft = "edited"
+        display.leave()
+        draft = submitted
+        reply.complete("late")
+        job.join()
+        assertEquals(submitted, draft)
+    }
 }

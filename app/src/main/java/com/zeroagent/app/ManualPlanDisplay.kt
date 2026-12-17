@@ -37,3 +37,7 @@ internal class ManualPlanDisplay {
         }
     }
 }
+
+// Called only on delivery of the current successful plan. Compare the untrimmed draft.
+internal fun shouldClearFollowup(submitted: String?, current: String): Boolean =
+    !submitted.isNullOrBlank() && submitted == current
