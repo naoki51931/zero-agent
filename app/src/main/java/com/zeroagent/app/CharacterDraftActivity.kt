@@ -49,7 +49,7 @@ class CharacterDraftActivity : Activity() {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
                 notify("SeaArt画像を投稿待ちへ自動登録: " + result.detail)
-                render()
+                render(result.status)
             }
         }
     }
@@ -61,7 +61,7 @@ class CharacterDraftActivity : Activity() {
         text = value; setOnClickListener { action() }
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
-    private fun render() {
+    private fun render(importStatus: String? = null) {
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
@@ -86,7 +86,7 @@ class CharacterDraftActivity : Activity() {
         body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
         if (handoff.get("seaartPendingState") == "x_post_review_pending") {
-            body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
+            body.addView(label(draftSaveNotice(importStatus), 18f))
             body.addView(button("X投稿画面を開く（投稿前に確認）") {
                 val uris = handoff.get("seaartPostCopyUris").split("|")
                     .filter { it.isNotBlank() }.take(4).map(Uri::parse)
@@ -137,7 +137,7 @@ class CharacterDraftActivity : Activity() {
                     "not_found" -> "条件に合うSeaArt画像がまだありません"
                     else -> "照合結果: " + result.status
                 })
-                render()
+                render(result.status)
             }
         })
         body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）") {
@@ -260,3 +260,11 @@ class CharacterDraftActivity : Activity() {
         } catch (e: Exception) { notify("画像保存失敗: " + e.message.orEmpty().take(100)) }
     }
 }
+
+// Only the render triggered by the import receives its result. Never persist it.
+internal fun draftSaveNotice(importStatus: String?): String =
+    if (importStatus == "imported") {
+        "画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。"
+    } else {
+        "今回の保存結果は未確認。保存した画像をご確認ください"
+    }

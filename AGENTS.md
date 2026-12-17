@@ -55,3 +55,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+### E03/S06 表示試験の根拠
+CharacterDraftActivity の onCreate は scan より先に render() を呼ぶ。onResume と手動照合からの描画だけが直前の戻り値を渡せる。imported はセット間でも返るので x_post_review_pending の条件を維持する。サービス側の取込結果はこの画面には渡らない。DraftSaveNoticeTest は文言のみを検証し、Android のライフサイクル、並行更新、実ファイルは未検証。
