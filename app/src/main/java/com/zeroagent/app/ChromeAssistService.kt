@@ -1079,13 +1079,12 @@ class ChromeAssistService : AccessibilityService() {
                                 pending = false
                                 analyze(true, token)
                             } else {
+                                val stopMessage = continuousStopMessage(
+                                    autoRunning && token == runToken, succeeded, changed,
+                                    stepsRemaining, recoveryAttempts, maxRecoveryAttempts
+                                )
                                 autoRunning = false
-                                message?.text = when {
-                                    !succeeded -> "操作に失敗したため停止しました"
-                                    !changed -> "画面変化なし。復旧回数の上限に達したため停止しました。目標達成は未確認です"
-                                    stepsRemaining <= 0 -> "最大50回の操作を終了しました。目標達成は未確認です"
-                                    else -> "連続操作を停止しました。目標達成は未確認です"
-                                }
+                                stopMessage?.let { message?.text = it }
                             }
                         }
                     }
