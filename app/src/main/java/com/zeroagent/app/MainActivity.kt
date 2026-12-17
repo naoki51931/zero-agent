@@ -19,6 +19,10 @@ import androidx.compose.ui.unit.dp
 import com.zeroagent.app.openrouter.OpenRouterClient
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -37,6 +41,22 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val providers = listOf("OpenAI", "Gemini", "Claude", "Grok", "その他")
     val reasoningOptions = listOf("low", "medium", "high")
     var status by remember { mutableStateOf("READY") }
+    val planDisplay = remember { ManualPlanDisplay() }
+    fun leavePlan() {
+        if (planDisplay.leave() && status == "PLANNING") status = "企画の結果未確認"
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val lifecycle = lifecycleOwner.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) leavePlan()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            leavePlan()
+        }
+    }
     var mode by remember { mutableStateOf(settings.get("mode", "HYBRID")) }
     var apiKey by remember { mutableStateOf(settings.get("apiKey", "")) }
     var provider by remember { mutableStateOf(settings.get("provider", "OpenAI")) }
@@ -193,6 +213,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
+                leavePlan()
                 SettingsBackup.restore(context, uri, backupPassword, settings)
                 apiKey = settings.get("apiKey")
                 objective = settings.get("objective")
@@ -213,6 +234,29 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
 
+    fun requestPlan(goal: String, submittedAnswer: String? = null) {
+        // Register ownership in the click handler before any lifecycle event can intervene.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            status = "PLANNING"
+            planDisplay.request(
+                load = { openRouter.createPlan(apiKey, model, goal, reasoning) },
+                failed = {
+                    guideMessage = "企画の結果を確認できませんでした"
+                    status = "FAILED"
+                }
+            ) { plan ->
+                result = plan
+                planTitle = titleFromPlan(plan, objective)
+                guideSteps = stepsFromPlan(plan)
+                planExpanded = true
+                status = "PLAN READY"
+                if (shouldClearFollowup(submittedAnswer, followupAnswer)) followupAnswer = ""
+                guideMessage = if (submittedAnswer != null) "" else "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                browserOpen = true
+            }
+        }
+    }
+
     suspend fun loadModels() {
         status = "MODELS LOADING"
         modelLoadMessage = "OpenRouterからモデル一覧を取得中…"
@@ -220,10 +264,10 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
             val loaded = openRouter.fetchModels(apiKey)
             models = loaded
             modelLoadMessage = "${loaded.size}件のモデルを取得しました"
-            status = "READY"
+            if (status == "MODELS LOADING") status = "READY"
         } catch (e: Exception) {
             modelLoadMessage = e.message ?: "モデル取得エラー"
-            status = "FAILED"
+            if (status == "MODELS LOADING") status = "FAILED"
         }
     }
 
@@ -294,9 +338,9 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("Creator Agent: $status")
                 Text("操作モード: $mode")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { mode = "AGENT" }) { Text("AI") }
-                    Button(onClick = { mode = "HUMAN"; status = "HUMAN CONTROL" }) { Text("人間") }
-                    Button(onClick = { mode = "HYBRID"; status = "READY" }) { Text("HYBRID") }
+                    Button(onClick = { leavePlan(); mode = "AGENT" }) { Text("AI") }
+                    Button(onClick = { leavePlan(); mode = "HUMAN"; status = "HUMAN CONTROL" }) { Text("人間") }
+                    Button(onClick = { leavePlan(); mode = "HYBRID"; status = "READY" }) { Text("HYBRID") }
                 }
                 HorizontalDivider()
                 Text("Bitcoin TESTNET", style = MaterialTheme.typography.titleLarge)
@@ -306,8 +350,8 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("※ Testnet専用。実BTCは送らないでください。")
                 HorizontalDivider()
                 Text("OpenRouter AI", style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(value = apiKey, onValueChange = { leavePlan(); apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Button(enabled = status != "MODELS LOADING", onClick = { leavePlan(); scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (status == "MODELS LOADING") "取得中…" else "最新モデル一覧を再取得")
                 }
                 Text(modelLoadMessage, style = MaterialTheme.typography.bodySmall)
@@ -315,25 +359,25 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
                     OutlinedTextField(value = provider, onValueChange = {}, readOnly = true, label = { Text("AI系統") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
-                        providers.forEach { p -> DropdownMenuItem(text = { Text(p) }, onClick = { provider = p; model = ""; providerMenu = false }) }
+                        providers.forEach { p -> DropdownMenuItem(text = { Text(p) }, onClick = { leavePlan(); provider = p; model = ""; providerMenu = false }) }
                     }
                 }
 
                 ExposedDropdownMenuBox(expanded = modelMenu, onExpandedChange = { if (filteredModels.isNotEmpty()) modelMenu = !modelMenu }) {
                     OutlinedTextField(value = model.ifBlank { if (models.isEmpty()) "モデル一覧を取得中" else if (filteredModels.isEmpty()) "該当モデルなし" else "モデルを選択" }, onValueChange = {}, readOnly = true, label = { Text("モデル (${filteredModels.size})") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modelMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                        filteredModels.forEach { m -> DropdownMenuItem(text = { Text("${m.name}\n${m.id}") }, onClick = { model = m.id; modelMenu = false }) }
+                        filteredModels.forEach { m -> DropdownMenuItem(text = { Text("${m.name}\n${m.id}") }, onClick = { leavePlan(); model = m.id; modelMenu = false }) }
                     }
                 }
 
                 ExposedDropdownMenuBox(expanded = reasoningMenu, onExpandedChange = { reasoningMenu = !reasoningMenu }) {
                     OutlinedTextField(value = reasoning, onValueChange = {}, readOnly = true, label = { Text("思考レベル") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(reasoningMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
-                    ExposedDropdownMenu(expanded = reasoningMenu, onDismissRequest = { reasoningMenu = false }) { reasoningOptions.forEach { r -> DropdownMenuItem(text = { Text(r) }, onClick = { reasoning = r; reasoningMenu = false }) } }
+                    ExposedDropdownMenu(expanded = reasoningMenu, onDismissRequest = { reasoningMenu = false }) { reasoningOptions.forEach { r -> DropdownMenuItem(text = { Text(r) }, onClick = { leavePlan(); reasoning = r; reasoningMenu = false }) } }
                 }
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
-                OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = objective, onValueChange = { leavePlan(); objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
                 Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
+                    requestPlan(objective)
                 }) { Text("企画生成・拡散案を作る") }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
@@ -366,7 +410,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Text("上の企画で聞かれた内容を入力し、回答を反映した企画を再生成できます。")
                         OutlinedTextField(
                             value = followupAnswer,
-                            onValueChange = { followupAnswer = it },
+                            onValueChange = { leavePlan(); followupAnswer = it },
                             label = { Text("回答・追加指示") },
                             placeholder = { Text("例：CP名は〇〇、参考アカウントは△△、画風はアニメ調") },
                             minLines = 3,
@@ -376,31 +420,16 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Button(
                             enabled = followupAnswer.isNotBlank() && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
                             onClick = {
-                                val answer = followupAnswer.trim()
+                                val answer = followupAnswer
                                 val previousPlan = result.take(6000)
-                                scope.launch {
-                                    status = "PLANNING"
-                                    try {
-                                        val refinedGoal = objective + "\n\n前回の企画・AIの質問:\n" + previousPlan +
-                                            "\n\nユーザーからの回答・追加指示:\n" + answer +
-                                            "\n\n上記の回答を踏まえて、具体的な次のアクションを含む更新版企画を作成してください。"
-                                        val updated = openRouter.createPlan(apiKey, model, refinedGoal, reasoning)
-                                        result = updated
-                                        planTitle = titleFromPlan(updated, objective)
-                                        guideSteps = stepsFromPlan(updated)
-                                        followupAnswer = ""
-                                        planExpanded = true
-                                        status = "PLAN READY"
-                                        browserOpen = true
-                                    } catch (e: Exception) {
-                                        guideMessage = "回答の送信に失敗: ${e.message ?: "不明なエラー"}"
-                                        status = "FAILED"
-                                    }
-                                }
+                                val refinedGoal = objective + "\n\n前回の企画・AIの質問:\n" + previousPlan +
+                                    "\n\nユーザーからの回答・追加指示:\n" + answer.trim() +
+                                    "\n\n上記の回答を踏まえて、具体的な次のアクションを含む更新版企画を作成してください。"
+                                requestPlan(refinedGoal, submittedAnswer = answer)
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("回答を送って企画を更新") }
-                        Button(onClick = { browserOpen = true }, enabled = guideSteps.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { leavePlan(); browserOpen = true }, enabled = guideSteps.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                             Text("この企画をアプリ内ブラウザで進める")
                         }
                     }
