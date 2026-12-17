@@ -59,3 +59,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 ### D06 の検証上の注意
 
 seaartActionLog の takeLast(12000) は UTF-16 単位。保存バイト数・行単位の保持・失敗監査の保証とは区別する。開始時の置換と短い追記の反復も確認する（[合成試験](BUG_TRACKER.md#d06-local)）。
+
+D06 #208 の境界回帰は SeaArtActionLogTailTest で確認する。上記の旧 takeLast(12000) と異なるのは有効なペアをまたぐ切断だけ。既存の孤立サロゲートの修復は対象外。

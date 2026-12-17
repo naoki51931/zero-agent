@@ -187,3 +187,11 @@ KT
 kotlinc "$tmp/Probe.kt" -include-runtime -d "$tmp/probe.jar"
 java -jar "$tmp/probe.jar"
 ```
+
+### D06 #208 続報｜ペア分断のみ部分修正
+
+上記の旧再現手順は b650fd6dd62a6d67fd07685045085cee15d64fd1 で実行する。現在は trace、イベント、タイムアウト、進行時例外の既存4箇所で seaArtActionLogTail を使用。切断の直前が上位かつ直後が下位の場合だけ開始位置を1単位進める。順序、改行、キー、上限、開始・起動失敗・明示クリアは不変。移行なし。
+
+- Kotlin 2.0.21、メモリ代替で新旧 trace を抽出。🌸＋あ11,982個に「あ」を追記し、旧12,000単位の先頭が孤立下位、新11,999単位の先頭が「あ」と確認。
+- JUnit 4.13.2 の SeaArtActionLogTailTest 4件成功。日本語・ASCII・絵文字、11,999～12,001、ペア前後と内部、最新失敗の全文と次の追記、既存の孤立単位。再実行は gradle :app:testDebugUnitTest --tests com.zeroagent.app.SeaArtActionLogTailTest。
+- git merge-tree で #140 は文書、#171 は文書と ChromeAssistService、#165・#172 はさらに SeaArtAndroidFlow で競合。重複適用せず統合時に再検証する。保持優先度・期限は未解決。実機・実サービス未検証。

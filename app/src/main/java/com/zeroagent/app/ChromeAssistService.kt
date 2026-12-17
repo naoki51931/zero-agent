@@ -828,7 +828,7 @@ class ChromeAssistService : AccessibilityService() {
                 if (settings.get("seaartChromeEventLogged") != settings.get("seaartPendingSince")) {
                     settings.put("seaartChromeEventLogged", settings.get("seaartPendingSince"))
                     settings.put("seaartActionLog", (settings.get("seaartActionLog") +
-                        "Chromeアクセシビリティイベント受信 type=" + event.eventType + "\\n").takeLast(12000))
+                        "Chromeアクセシビリティイベント受信 type=" + event.eventType + "\\n").seaArtActionLogTail())
                 }
             }
             if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return",
@@ -859,7 +859,7 @@ class ChromeAssistService : AccessibilityService() {
                             val since = prefs.get("seaartPendingSince").toLongOrNull() ?: 0L
                             if (since <= 0L || System.currentTimeMillis() - since > 15 * 60_000L) {
                                 prefs.put("seaartActionLog", (prefs.get("seaartActionLog") +
-                                    "SeaArt poll ended: run timeout at state=" + current + "\\n").takeLast(12000))
+                                    "SeaArt poll ended: run timeout at state=" + current + "\\n").seaArtActionLogTail())
                                 if (current in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
                                     prefs.put("seaartLastError", "結果または保存を確認できず時間切れです。自動再送は行いません")
                                     prefs.put("seaartPendingState", "generation_result_unknown")
@@ -877,7 +877,7 @@ class ChromeAssistService : AccessibilityService() {
                                     prefs.put("seaartActionLog", (prefs.get("seaartActionLog") +
                                         "SeaArt advance error state=" + current + " " +
                                         error.javaClass.simpleName + ": " +
-                                        (error.message ?: "") + "\\n").takeLast(12000))
+                                        (error.message ?: "") + "\\n").seaArtActionLogTail())
                                 } finally { seaartFlowBusy = false }
                             }
                         }
