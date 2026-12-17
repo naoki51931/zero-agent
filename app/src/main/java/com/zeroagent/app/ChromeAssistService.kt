@@ -47,7 +47,7 @@ class ChromeAssistService : AccessibilityService() {
     private var panel: LinearLayout? = null
     private var message: TextView? = null
     private var approve: Button? = null
-    private var pending = false
+    private val analysis = AnalysisOwner()
     private var chromeActive = false
     private var browserTransitionToken = 0
     private var seaartFlowBusy = false
@@ -61,7 +61,6 @@ class ChromeAssistService : AccessibilityService() {
     private var demoLastEventAt = 0L
     private var consentPanel: LinearLayout? = null
     private var autoRunning = false
-    private var runToken = 0
     private var stepsRemaining = 0
     private val recentActions = mutableSetOf<String>()
     private var recoveryAttempts = 0
@@ -660,7 +659,7 @@ class ChromeAssistService : AccessibilityService() {
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+                if (autoRunning || analysis.pending) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
@@ -670,8 +669,7 @@ class ChromeAssistService : AccessibilityService() {
                 stepsRemaining = 50
                 recentActions.clear()
                 recoveryAttempts = 0
-                runToken++
-                analyze(true, runToken)
+                analyze(true)
             }
         }
         val xResearch = Button(this).apply {
@@ -708,7 +706,7 @@ class ChromeAssistService : AccessibilityService() {
             }
         }
         val stop = Button(this).apply { text = "停止"; setOnClickListener {
-            autoRunning = false; runToken++; stepsRemaining = 0; recentActions.clear()
+            autoRunning = false; analysis.invalidate(); stepsRemaining = 0; recentActions.clear()
             xResearchActive = false; xResearchToken++
             runCatching { activeXLog?.record("research_stopped", "stopped_by_user") }
             proposedIndex = null; proposedAction = null; approve?.isEnabled = false
@@ -949,13 +947,14 @@ class ChromeAssistService : AccessibilityService() {
                 proposedAction = null
                 approve?.isEnabled = false
                 autoRunning = false
-                runToken++
+                analysis.invalidate()
             }
         }
     }
 
-    private fun analyze(automatic: Boolean = false, token: Int = runToken) {
-        if (pending) return
+    private fun analyze(automatic: Boolean = false) {
+        if (analysis.pending) return
+        analysis.invalidate()
         proposedAction = null
         proposedIndex = null
         approve?.isEnabled = false
@@ -1008,8 +1007,9 @@ class ChromeAssistService : AccessibilityService() {
         val model = settings.get("model")
         if (key.isBlank() || model.isBlank()) { message?.text = "アプリでAPIキーとモデルを設定してください"; if (automatic) autoRunning = false; return }
         message?.text = "AIが画面の文字と操作対象を解析しています…"
-        pending = true
+        val ticket = analysis.begin()
         scope.launch {
+            if (!analysis.owns(ticket)) return@launch
             try {
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
@@ -1023,17 +1023,17 @@ class ChromeAssistService : AccessibilityService() {
                 // whether a click succeeded or the screen fingerprint changed.
                 if (automatic && BrowserAgent.verifyGoal(runKey, runModel, goal,
                         "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")) {
-                    if (autoRunning && token == runToken) {
+                    if (autoRunning && analysis.owns(ticket)) {
                         autoRunning = false
                         message?.text = "現在の画面から目標達成を確認しました。連続操作を終了します"
                     }
                     return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (!analysis.owns(ticket) || (automatic && !autoRunning)) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (!analysis.owns(ticket) || (automatic && !autoRunning)) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1054,16 +1054,17 @@ class ChromeAssistService : AccessibilityService() {
                             return@launch
                         }
                         delay(650)
-                        if (autoRunning && token == runToken) {
+                        if (autoRunning && analysis.owns(ticket)) {
                             val learningLabel = nodeLabels.getOrNull(index).orEmpty()
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
                             val changed = succeeded && screenChanged(before)
+                            if (!analysis.owns(ticket) || !autoRunning) return@launch
                             if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                             rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
                             stepsRemaining--
                             val canContinue = stepsRemaining > 0 &&
-                                autoRunning && token == runToken &&
+                                autoRunning && analysis.owns(ticket) &&
                                 (changed || recoveryAttempts < maxRecoveryAttempts)
                             if (canContinue) {
                                 if (!changed) {
@@ -1076,8 +1077,8 @@ class ChromeAssistService : AccessibilityService() {
                                     recoveryAttempts = 0
                                     message?.text = "画面の変化を確認。次の操作を解析します"
                                 }
-                                pending = false
-                                analyze(true, token)
+                                analysis.finish(ticket)
+                                analyze(true)
                             } else {
                                 autoRunning = false
                                 message?.text = when {
@@ -1090,8 +1091,16 @@ class ChromeAssistService : AccessibilityService() {
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
-            } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
-            finally { pending = false }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (analysis.owns(ticket) && automatic) autoRunning = false
+                throw e
+            } catch (e: Exception) {
+                if (!analysis.owns(ticket)) return@launch
+                message?.text = "解析エラー: ${e.message?.take(120)}"
+                if (automatic) autoRunning = false
+            } finally {
+                analysis.finish(ticket)
+            }
         }
     }
 
@@ -1310,11 +1319,16 @@ class ChromeAssistService : AccessibilityService() {
             } else if (action.type == "click") clickNodeOrTap(node, index) else false
             message?.text = if (success) "操作しました。${if (automatic) "次の画面を確認中" else "次の操作は再提案してください"}" else "操作できませんでした"
             root?.recycle()
-            if (success && !automatic) scope.launch {
-                val changed = screenChanged(before)
-                if (action.type == "click") learnClick(learningGoal, learningLabel, changed)
-                rememberOutcome(learningGoal, learningLabel, action.type, if (changed) "screen_changed" else "no_change")
-                message?.text = if (changed) "画面変化を確認し、操作結果を学習しました" else "画面変化を確認できず、失敗候補として記録しました"
+            if (success && !automatic) {
+                val observation = analysis.observe()
+                scope.launch {
+                    if (!analysis.owns(observation)) return@launch
+                    val changed = screenChanged(before)
+                    if (!analysis.owns(observation)) return@launch
+                    if (action.type == "click") learnClick(learningGoal, learningLabel, changed)
+                    rememberOutcome(learningGoal, learningLabel, action.type, if (changed) "screen_changed" else "no_change")
+                    message?.text = if (changed) "画面変化を確認し、操作結果を学習しました" else "画面変化を確認できず、失敗候補として記録しました"
+                }
             }
             return success
         } else message?.text = "画面が変わりました。再解析してください"
@@ -1325,7 +1339,7 @@ class ChromeAssistService : AccessibilityService() {
     override fun onInterrupt() {}
     override fun onDestroy() {
         autoRunning = false
-        runToken++
+        analysis.invalidate()
         panel?.let { wm?.removeView(it) }
         nodes.forEach { it.recycle() }
         scope.cancel()
