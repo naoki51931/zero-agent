@@ -55,3 +55,7 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+### 独立 SAF 計装の実行記録
+
+[API 35 試験](https://github.com/naoki51931/zero-agent/actions/runs/49954097354) は test/offline-saf-33a5be5 ブランチの専用 push CI。offline/build.sh が一時展開先だけで別アプリ ID と試験用マニフェストを使用し、両 APK の INTERNET 不在を検査。使い捨てエミュレーターで自前の DocumentsProvider（cacheDir）に対する通常の URI 付与・永続化と実際の LocalSettings、filesDir を使用した。外部アプリやピッカーの操作、アクセシビリティ接続、画面取得、APK アップロードは行わない。要求状態の投入は模擬であり、実生成の試験は別途必要。

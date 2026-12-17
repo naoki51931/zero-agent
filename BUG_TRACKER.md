@@ -115,3 +115,9 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### T03 前提試験の記録（実生成4枚保存は未完了）
+
+- [独立計装 da55a7d](https://github.com/naoki51931/zero-agent/actions/runs/49954097354) で SeaArtDownloadImporter.scan → SeaArtGenerationEvidence.matchesDownload → SAF コピー → CharacterDraftStore.attachImage を検証。未許可は permission_needed、同名で要求以前の更新時刻は not_found。どちらも出力 0 件。
+- 1 枚目の予約 ID 再提示は copy_outcome_unknown で各 1 件を維持。2 枚後に取込済みの 1 枚目を再提示すると not_found で各 2 件を維持。各成功直後の再走査は not_pending。完了セット数は 0 / 0 / 0 / 1、引き渡し ID は最後だけ設定。別名同内容の排除や S05/S06 の由来が曖昧な場合は対象外。
+- 表示上の注意（静的確認、重要度・実画面は未確認）。CharacterDraftStore.kt の attachImage は 1 枚目から ready_for_post_review を書き、CharacterDraftActivity.kt はこの値で投稿レビュー待ちと表示する。セット完了前でも表示条件を満たすため、4 枚完了の証拠には使えない。今回の範囲では取込件数・セット完了判定の不具合は再現せず。製品修正なし。

@@ -98,3 +98,8 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+### T03 前の独立オフライン計装（T03 未完了）
+
+main `33a5be554fe5550067cf6104e6a4501e98116140` の [Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49262516799) は成功。同一 SHA のエミュレーター起動試験は未実行。独立差分 `da55a7d7aa8e521cabcd052cd276512e4f1c1f50` の [API 35 計装](https://github.com/naoki51931/zero-agent/actions/runs/49954097354) は 1 件合格。別名・別 ID・別内容の合成 PNG 4 枚で、1〜3 枚目は awaiting_download、4 枚目のみ x_post_review_pending。各段階で SAF コピーと下書き添付を各 1 / 2 / 3 / 4 件と確認し、原本・コピー・添付の実バイトを照合した。
+入力の要求記録と時刻は試験で設定した。生成・実ダウンロード・由来判定・実機は未検証。#202 は合成永続記録の拒否のみ、#158 は手動保存案内。どちらも今回の実ファイル取込の根拠には含めない。
