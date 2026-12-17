@@ -134,3 +134,9 @@
 ### A03 #209 再修正｜送信済み回答の残留
 - 3cb1892 では正常に反映済みの追加回答まで残った。最新の成功通知で入力が未編集の場合だけクリアを復元。初回・旧結果・離脱・編集・例外・空白・取消では消さない。
 - MainActivity のボタン処理と requestPlan を抽出し、初回と追加回答それぞれ通常・離脱復帰・人間モード・編集・空白・取消・例外・後発成功の計16条件で下書きを照合。合成取消単独では PLANNING 表示が残る（今回の変更外）。ManualPlanDisplayTest 7件合格。実通信・実画面の計測なし。
+
+### A03/U05 #209｜取消と待機表示の所有者（調査のみ）
+- 対象 921ad6194b8c4960b6699d5d60d77473da87aaa1。MainActivity.kt の requestPlan は rememberCoroutineScope に launch し、Job を保持しない。初回・回答更新とも専用の取消操作なし。OpenRouterClient.createPlan は withContext(Dispatchers.IO) 内の同期 execute。タイムアウト例外は通常の失敗側。画面を残して企画だけを取り消す発生源は確認できず、本体変更なし。
+- 一時 JVM 試験は実ファイルからボタン処理・requestPlan・leavePlan を抽出し、ManualPlanDisplay と結合。Compose 状態をローカル変数に、通信を IO 上のラッチに置換。開始を待って順序を固定し、初回・回答更新 × 下記11条件 × 10回の220回で期待値と一致。既存 ManualPlanDisplayTest 7件合格。
+- 通常成功は PLAN READY（追加回答だけクリア）、模擬 SocketTimeoutException は FAILED。試験側の子 Job 取消・CancellationException 注入・親取消完了後に破棄の3条件は PLANNING 残留。取消伝播時に finally が pending を消し、後から leavePlan しても失効対象がない。破棄済みの変数は画面残留の証拠に含めない。
+- 離脱後の遅延成功、離脱後の子取消、破棄処理後の親取消、回答編集後の子取消は「企画の結果未確認」で旧企画と下書き（編集時は編集後）を保持。後発待機中と後発成功後の旧 Job 取消は、どちらも後発結果・表示を維持。実 Android の破棄順・描画は未検証。
