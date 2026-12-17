@@ -155,10 +155,9 @@ class CharacterDraftActivity : Activity() {
                 } catch (e: Exception) { notify("キャラ選択失敗: " + e.message.orEmpty().take(130)) }
             }
         })
-        val rows = store.list()
-        body.addView(label("保存済み生成案: " + rows.length() + " 件", 18f))
-        for (i in rows.length() - 1 downTo 0) {
-            val row = rows.optJSONObject(i) ?: continue
+        val drafts = CharacterDraftDisplay(store.list())
+        body.addView(label(drafts.heading, 18f))
+        for (row in drafts.rows) {
             val id = row.optString("id")
             body.addView(label(row.optString("title") + " / " + row.optString("status"), 18f))
             body.addView(label(row.optString("rationale")))
