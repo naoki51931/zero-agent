@@ -98,3 +98,6 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+### E15 / E03 下書きの完了表示
+CharacterDraftActivity の完了文選択を draftCompletionMessage に分離。保存済みの seaartPendingState が x_post_review_pending と完全一致する場合だけ従来の文を表示する。画像の実在や枚数を検証する機能は含まない。ローカル JVM で表示分岐の前後46件が一致し、単体試験4件が合格。Android 描画・実機は未検証。
