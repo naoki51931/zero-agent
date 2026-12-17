@@ -1,5 +1,7 @@
 package com.zeroagent.app
 
+import org.json.JSONTokener
+
 // Android JSONTokener also accepts comments, unquoted strings and missing values.
 // Check the grammar before interpreting a malformed array as a preview.
 internal class DraftJsonSyntax(private val text: String) {
@@ -32,8 +34,16 @@ internal class DraftJsonSyntax(private val text: String) {
         pos++
         val close = if (open == '[') ']' else '}'
         if (take(close)) return true
+        val names = if (open == '{') mutableSetOf<String>() else null
         do {
-            if (open == '{' && (peek() != '"' || !token(string) || !take(':'))) return false
+            if (names != null) {
+                if (peek() != '"') return false
+                val start = pos
+                if (!token(string)) return false
+                // Android JSONObject.put replaces prior values. Compare decoded names first.
+                val name = JSONTokener(text.substring(start, pos)).nextValue() as? String ?: return false
+                if (!names.add(name) || !take(':')) return false
+            }
             if (!value(depth + 1)) return false
         } while (take(','))
         return take(close)

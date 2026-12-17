@@ -73,3 +73,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 DraftScreen.Preview は見出しとタイトルのみ。Failed と Preview は操作部品の構築前に戻り、自動取込や選択結果の処理に進めない。更新時には DraftManifest.locked で原本を再読込・全件検証する。部分データを保存に転用しない。DraftScreenTest、CharacterDraftDisplayTest、LegacyDraftJsonTest で回帰確認する。
 
 基準 main 33a5be554fe5550067cf6104e6a4501e98116140（Android Build 49262516799 成功）。#142 69e7b2e789ca2596cad52f492311e6e1968cec78 と #212 4069ed081f39a07d656b5892a60a0a560cfb5342 を使用。#197 の追加変更は対象外。候補は権限変更を伴う自動試験を避けるため CI を省略。
+
+### D03/U04 重複項目の回帰確認（#214）
+Android の JSONObject は同名の値を後から置換する。DraftJsonSyntax でオブジェクト構築前に重複を拒否し、DraftScreenTest で原本のバイト一致と正常な旧形式の編集を確認する。JVM 版 org.json の例外だけに依存しない。

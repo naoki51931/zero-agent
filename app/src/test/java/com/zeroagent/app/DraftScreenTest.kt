@@ -8,6 +8,35 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class DraftScreenTest {
+    @Test fun duplicateNamesFailBeforeObjectConstruction() {
+        for (fields in listOf(
+            """"title":"first","title":"last"""",
+            """"title":"first","ti\u0074le":"last"""",
+            """"extra":{"x":1,"x":2}""",
+            """"image_paths":false,"image_paths":[]""",
+            """"id":"a""""
+        )) {
+            val source = """[{"id":"a","created_at":1,"status":"ok",$fields}]"""
+            assertEquals(DraftScreen.Failed, protectedScreen(source.toByteArray()))
+            assertFalse(DraftJsonSyntax(source).isArray())
+        }
+    }
+
+    @Test fun namesAreScopedToEachObjectAndCaseSensitive() {
+        val drafts = store
+        val source = """[{"id":"a","created_at":1,"status":"ok","title":"A","Title":"別",
+            "extra":{"title":"nested"},"image_path":"old.png"},$b]"""
+        file.writeText(source)
+        val screen = drafts.screen() as DraftScreen.Editable
+        assertEquals(listOf("B", "A"), screen.display.rows.map { it.getString("title") })
+        assertTrue(drafts.updateGenerationSettings("a", "model", ""))
+        val row = drafts.list().getJSONObject(0)
+        assertEquals("A", row.getString("title"))
+        assertEquals("別", row.getString("Title"))
+        assertEquals("nested", row.getJSONObject("extra").getString("title"))
+        assertEquals("old.png", row.getString("image_path"))
+    }
+
     @get:Rule val temp = TemporaryFolder()
     private val a = """{"id":"a","title":"A","created_at":1,"status":"ok","image_path":"old.png"}"""
     private val b = """{"id":"b","title":"B","created_at":2,"status":"ok","image_paths":[]}"""
