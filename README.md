@@ -98,3 +98,6 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+### T08 初回テキスト企画の本文切断（JVM）
+本人が企画ボタンを押す経路のうち、createPlan が使う readPlanContent を合成 HTTP 200 で検査。PlanResponseTest はローカル JUnit 2件合格。JSON が既に読めても末尾改行の前で IOException が出れば企画は返らず、完全受信時は content を返した。画面の失敗表示は従来どおりエラー文になる。実機・実サービスは未検証。
