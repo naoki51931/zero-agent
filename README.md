@@ -98,3 +98,16 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+
+## T07 保存済み回答下書きのプロセス終了試験
+専用の新品・オフライン API 35 AVD と使い捨てソースコピー限定。JDK 17、SDK、Gradle 依存キャッシュ、adb、apkanalyzer、GNU timeout が必要。コピーのルートで次を実行（シリアルは対象に合わせる）。終了後は AVD とコピーを破棄する。
+
+```bash
+export T07_DISPOSABLE=yes
+python3 tools/t07/prepare.py &&
+gradle --offline :app:assembleDebug :app:assembleDebugAndroidTest &&
+bash tools/t07/run.sh emulator-5554
+```
+
+ランチャー Intent → 架空企画カード →「回答・追加指示」に入力。停止後に新しい PID で保存値と展開後の編集欄を照合する。入力側の計装は意図的に中断するため、単独で実行せずホストの最終判定を見る。
