@@ -92,14 +92,10 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var archiveMessage by remember { mutableStateOf("") }
     val exportArchive = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri ->
-        if (uri != null) {
-            try {
-                val images = ResearchArchive.export(context, uri)
-                archiveMessage = "調査ZIPを保存しました（画像 $images 枚）。アンインストール前にファイルを確認してください"
-            } catch (e: Exception) {
-                archiveMessage = "調査ZIP保存失敗: " + (e.message ?: "不明なエラー")
-            }
+    ) { destination ->
+        archiveMessage = backupExportMessage(destination, "調査ZIP保存失敗") { uri ->
+            val images = ResearchArchive.export(context, uri)
+            "調査ZIPを保存しました（画像 $images 枚）。アンインストール前にファイルを確認してください"
         }
     }
     val importArchive = rememberLauncherForActivityResult(
@@ -151,16 +147,12 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
     val exportResearch = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
-                    output.write(researchStore.exportJson().toString(2).toByteArray(Charsets.UTF_8))
-                } ?: error("Cannot open destination")
-                researchBackupMessage = "調査DBを保存しました。アンインストール前にファイルを確認してください"
-            } catch (e: Exception) {
-                researchBackupMessage = "調査DB保存失敗: " + (e.message ?: "不明なエラー")
+    ) { destination ->
+        researchBackupMessage = backupExportMessage(destination, "調査DB保存失敗") { uri ->
+            writeResearchBackup(researchStore.exportJson().toString(2).toByteArray(Charsets.UTF_8)) {
+                context.contentResolver.openOutputStream(uri, "wt")
             }
+            "調査DBを保存しました。アンインストール前にファイルを確認してください"
         }
     }
     val importResearch = rememberLauncherForActivityResult(
@@ -180,14 +172,10 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
             }
         }
     }
-    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            try {
-                SettingsBackup.export(context, uri, backupPassword, settings)
-                backupMessage = "暗号化バックアップを保存しました"
-            } catch (e: Exception) {
-                backupMessage = "保存失敗: ${e.message ?: "不明なエラー"}"
-            }
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { destination ->
+        backupMessage = backupExportMessage(destination, "保存失敗") { uri ->
+            SettingsBackup.export(context, uri, backupPassword, settings)
+            "暗号化バックアップを保存しました"
         }
     }
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
