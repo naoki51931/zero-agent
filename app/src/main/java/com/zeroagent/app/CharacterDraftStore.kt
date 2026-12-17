@@ -12,51 +12,71 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 
-/** A local staging queue. No automated public posting or unverified SeaArt API calls. */
-class CharacterDraftStore(private val context: Context) {
-    private val dir = File(context.filesDir, "character_drafts").apply { mkdirs() }
-    private val manifest = File(dir, "drafts.json")
-    private fun all(): JSONArray = runCatching { JSONArray(manifest.readText()) }.getOrDefault(JSONArray())
-    @Synchronized fun list(): JSONArray = all()
-    @Synchronized fun add(draft: JSONObject): String {
-        val id = System.currentTimeMillis().toString()
-        draft.put("id", id).put("status", "awaiting_image").put("created_at", System.currentTimeMillis())
-        val rows = all().put(draft)
-        manifest.writeText(rows.toString(2))
-        return id
+/** Local staging queue; a single process-wide lock covers read–modify–write. */
+class CharacterDraftStore internal constructor(
+    filesDir: File,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val openImage: (Uri) -> java.io.InputStream?
+) {
+    constructor(context: Context) : this(context.filesDir, openImage = { context.contentResolver.openInputStream(it) })
+
+    private val dir = File(filesDir, "character_drafts").apply { mkdirs() }
+    private val manifest = DraftManifest(File(dir, "drafts.json"))
+    internal fun screen() = manifest.screen()
+    fun list(): JSONArray = manifest.read()
+    fun add(draft: JSONObject): String = manifest.locked { rows ->
+        val now = nowMillis()
+        var stamp = now
+        while (find(rows, stamp.toString()) != null) stamp++
+        val id = stamp.toString()
+        draft.put("id", id).put("status", "awaiting_image").put("created_at", now)
+        manifest.write(rows.put(draft))
+        id
     }
-    @Synchronized fun updateGenerationSettings(id: String, model: String, lora: String): Boolean {
-        val rows = all()
-        for (i in 0 until rows.length()) {
-            val row = rows.optJSONObject(i) ?: continue
-            if (row.optString("id") != id) continue
-            row.put("seaart_model", model.take(120))
-            row.put("seaart_lora", lora.take(200))
-            manifest.writeText(rows.toString(2))
-            return true
-        }
-        return false
+    fun updateGenerationSettings(id: String, model: String, lora: String): Boolean = update { rows ->
+        val row = find(rows, id) ?: return@update false
+        row.put("seaart_model", model.take(DRAFT_MODEL_LIMIT))
+        row.put("seaart_lora", lora.take(DRAFT_LORA_LIMIT))
+        manifest.write(rows)
+        true
     }
-    @Synchronized fun attachImage(id: String, uri: Uri): Boolean {
-        val rows = all()
-        for (i in 0 until rows.length()) {
-            val row = rows.optJSONObject(i) ?: continue
-            if (row.optString("id") != id) continue
-            val sequence = row.optJSONArray("image_paths")?.length() ?: 0
-            val dest = File(dir, "draft_${id}_${sequence + 1}.img")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
-            } ?: return false
-            require(dest.length() in 8L..20_000_000L) { "Invalid image size" }
-            val images = row.optJSONArray("image_paths") ?: org.json.JSONArray()
+    fun attachImage(id: String, uri: Uri): Boolean = attachImage(id) { openImage(uri) }
+
+    internal fun attachImage(id: String, source: () -> java.io.InputStream?): Boolean = update { rows ->
+        val row = find(rows, id) ?: return@update false
+        val dest = File.createTempFile("draft_", ".img", dir)
+        var committed = false
+        try {
+            val input = source() ?: return@update false
+            input.use {
+                dest.outputStream().use { output -> it.copyTo(output); output.fd.sync() }
+            }
+            if (dest.length() !in 8L..20_000_000L) return@update false
+            val images = row.optJSONArray("image_paths") ?: JSONArray()
+            val previous = row.optString("image_path")
+            if (previous.isNotBlank() && (0 until images.length()).none { images.opt(it) == previous })
+                images.put(previous)
             images.put(dest.absolutePath)
             row.put("image_paths", images)
             row.put("image_path", dest.absolutePath).put("status", "ready_for_post_review")
-            manifest.writeText(rows.toString(2))
-            return true
+            manifest.write(rows)
+            committed = true
+            true
+        } finally {
+            if (!committed) dest.delete()
         }
-        return false
     }
+    private fun update(block: (JSONArray) -> Boolean): Boolean = try {
+        manifest.locked(block)
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    } catch (_: org.json.JSONException) {
+        false
+    }
+    private fun find(rows: JSONArray, id: String): JSONObject? =
+        (0 until rows.length()).asSequence().mapNotNull(rows::optJSONObject).firstOrNull { it.optString("id") == id }
 }
 
 /** AI selects from observed X trends; scores are predictions, not guaranteed engagement. */
