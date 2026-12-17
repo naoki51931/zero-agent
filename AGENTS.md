@@ -58,3 +58,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 ### E03/S06 表示試験の根拠
 CharacterDraftActivity の onCreate は scan より先に render() を呼ぶ。onResume と手動照合からの描画だけが直前の戻り値を渡せる。imported はセット間でも返るので x_post_review_pending の条件を維持する。サービス側の取込結果はこの画面には渡らない。DraftSaveNoticeTest は文言のみを検証し、Android のライフサイクル、並行更新、実ファイルは未検証。
+
+### #224 の表示条件の訂正
+imported と投稿レビュー待ちだけでは途中セットの遅着を排除できない。roundImportResult は既存の imagesInRound、completed、total と取込元IDから表示専用の finalDraftId を返す。保存・復元はしない。DraftSaveNoticeTest では同じ保存値でも途中と終端を比較する。設定の読み取りは一括ではなく、実際の並行動作は未検証。
