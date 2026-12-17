@@ -72,9 +72,25 @@ class InitialPlanGatewayTest {
         }
     }
 
+    private fun withFinishReason(json: String) =
+        good.replace("""{"message"""", """{"finish_reason":$json,"message"""")
+
     @Test fun validTextOnly() {
         exercise(expected = "PLAN READY")
-        exercise(good.replace("""{"message"""", """{"finish_reason":"stop","message""""), expected = "PLAN READY")
+        exercise(withFinishReason("null"), expected = "PLAN READY")
+        exercise(withFinishReason("\"stop\""), expected = "PLAN READY")
+    }
+
+    @Test fun rejectsOtherExplicitFinishReasons() {
+        for (reason in listOf("content_filter", "tool_calls", "function_call", "error", "unknown", "", "STOP", " stop ", "null")) {
+            exercise(withFinishReason("\"$reason\""))
+        }
+    }
+
+    @Test fun rejectsNonStringFinishReasons() {
+        for (value in listOf("1", "true", "{}", "[]")) {
+            exercise(withFinishReason(value))
+        }
     }
 
     @Test fun invalidContent() {
@@ -85,7 +101,7 @@ class InitialPlanGatewayTest {
 
     @Test fun incompleteOrInvalidEnvelope() {
         for (body in listOf("", "{}", "[]", """{"choices":[]}""", good.dropLast(1), good + "{}",
-            good + "//tail", good + "\u0000", good.replace("""{"message"""", """{"finish_reason":"length","message""""))) {
+            good + "//tail", good + "\u0000", withFinishReason("\"length\""))) {
             exercise(body)
         }
     }

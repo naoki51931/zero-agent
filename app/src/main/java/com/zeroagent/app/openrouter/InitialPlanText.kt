@@ -12,7 +12,10 @@ internal fun initialPlanText(text: String): String {
         require(input.next() in " \t\r\n") { "企画応答の末尾に余分なデータがあります" }
     }
     val choice = root.getJSONArray("choices").getJSONObject(0)
-    require(choice.opt("finish_reason") != "length") { "企画応答が途中で終了しました" }
+    // Preserve absent and JSON-null metadata. Never coerce an explicit reason.
+    require(choice.isNull("finish_reason") || choice.opt("finish_reason") == "stop") {
+        "企画本文の完了を確認できませんでした"
+    }
     // Android getString also converts numbers, booleans and JSON null.
     val content = choice.getJSONObject("message").opt("content")
     require(content is String && content.isNotBlank()) { "企画本文が不正です" }

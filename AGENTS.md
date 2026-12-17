@@ -60,3 +60,7 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 初回ボタンだけが InitialPlanGateway.onClick を呼ぶ。追加回答の createPlan と抽出式は維持する。正常時だけ表示を確定し、取消例外は呼出元へ伝播する。
 - InitialPlanGatewayTest は架空の4引数と OkHttp の合成応答を使用。単独 JVM で JSON-java と Android 由来の JSON 各5件合格。空白・型違い・途中終了・HTTP失敗・取消時の既存表示保持を確認。
 - Compose の実タップ、離脱競合、実通信は未検証。CI は候補 SHA の Android Build で別判定する。
+
+### #220 終了理由の回帰試験
+- 同一の架空本文で `finish_reason` のみ変え、欠落・JSON null・文字列 `stop` と、それ以外の明示値を区別する。文字列 `"null"` は拒否する。
+- InitialPlanGatewayTest は JSON-java と Android 由来の JSON で各7件合格。全ケースで同じ4引数の単一委譲を確認。実機・実通信は未検証。
