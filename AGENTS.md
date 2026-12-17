@@ -59,3 +59,7 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 ### E12 / T03 独立回帰（未完了）
 
 main 33a5be554fe5550067cf6104e6a4501e98116140 の Android Build 49262516799 成功。隔離試験 422ab5b00c57968366f9ad726c68f3181d0b4051 を参考に、別 checkout の #202 1a15f0914321c946d12e9b1fd3995e78f4deae76 だけを一時展開する。ローカル Kotlin 2.0.21 / JUnit 4.13.2 で既存22件と GuardReplayTest 1件合格。API 35 計装は未確認。合成 PNG と設定投入のみで、実生成・実機・再起動・UI 開始操作は対象外。製品変更なし。
+
+#### E12 / T03 計装結果追記
+
+試験差分 [Draft #204](https://github.com/naoki51931/zero-agent/pull/204) の 3b87919369f4554d7d019245414f3c0fdea618be で [Android Build](https://github.com/naoki51931/zero-agent/actions/runs/49966810206) と [API 35 隔離計装](https://github.com/naoki51931/zero-agent/actions/runs/49966765656/job/154014978533) が成功。後者は #202 の 1a15f0914321c946d12e9b1fd3995e78f4deae76 を固定し、両 APK の INTERNET 不在を検査。1件の中で初回件数欠損・不正・矛盾と同一／別予約の反復は作成・添付0。resetRound 後の明示0から各1→2→3→4件、同候補再投入で増加なし。原本・SAF・添付バイト一致、4枚目のみ imported。main の入口条件を抜き出した JVM 比較では欠損、空、00、-1、1、4、bad が照合へ進み #202 は全て拒否。main での実コピーは比較していない。実機・実生成は未検証で T03 未完了。
