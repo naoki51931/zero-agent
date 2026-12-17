@@ -98,3 +98,11 @@ gradle :app:assembleDebug
 - [96項目の調査台帳](BUG_TRACKER.md) を正式な開発対象とする。全件が再現済みではない。
 - PR #95〜#106はマージ済み。統合後CIと実サービス検証は別扱い。
 - 安定化→AI復旧→新エンジン→永続化→完全移行→正式版検証の順で進める。
+
+### E10 部分調査（EpisodeMemory の保存）
+一時ディレクトリで実装の record と list を使う単独 JVM 試験に合格。Android の Context は filesDir のみ代替。入力前の成否判定や実機は未検証。通常の Gradle 試験とは別に、Kotlin 2.0.21 と org.json:json:20240303 の jar（JSON_JAR）で再実行できる。
+
+```sh
+kotlinc -cp "$JSON_JAR" app/src/main/java/com/zeroagent/app/EpisodeMemory.kt tests/e10/*.kt -d /tmp/e10-test.jar
+kotlin -cp "/tmp/e10-test.jar:$JSON_JAR" com.zeroagent.app.EpisodeMemoryRegressionKt
+```
