@@ -34,6 +34,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val openRouter = remember { OpenRouterClient() }
+    val initialPlan = remember(openRouter) { InitialPlanGateway(openRouter::createInitialPlan) }
     val providers = listOf("OpenAI", "Gemini", "Claude", "Grok", "その他")
     val reasoningOptions = listOf("low", "medium", "high")
     var status by remember { mutableStateOf("READY") }
@@ -53,21 +54,6 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var planExpanded by remember { mutableStateOf(false) }
     var followupAnswer by remember { mutableStateOf(settings.get("planFollowupDraft", "")) }
     var guideSteps by remember { mutableStateOf<List<String>>(emptyList()) }
-    fun stepsFromPlan(plan: String): List<String> {
-        val lines = plan.lines().map { it.trim() }
-        val numbered = lines.filter { it.matches(Regex("^(?:[0-9]{1,2}[.．)、:]|[-•]\\s+|ステップ[0-9０-９]+).*")) }
-            .map { it.replace(Regex("^[0-9]{1,2}[.．)、:]\\s*"), "").replace(Regex("^[-•]\\s*"), "") }
-            .filter { it.length >= 8 && it != "---" }.take(12)
-        return numbered.ifEmpty {
-            lines.filter { it.length >= 12 && !it.startsWith("#") && it != "---" }.take(8)
-        }.ifEmpty { listOf("目標を確認し、必要な情報を検索する") }
-    }
-    fun titleFromPlan(plan: String, goal: String): String {
-        val candidate = plan.lines().map { it.trim().trimStart('#', ' ', '*') }
-            .firstOrNull { it.isNotBlank() && !it.matches(Regex("^[0-9]+[.．)、].*")) }
-            .orEmpty().ifBlank { goal }
-        return candidate.replace(Regex("^[【「『]|[】」』]$"), "").take(45)
-    }
     var guideMessage by remember { mutableStateOf("") }
     var browserOpen by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf(wallet.getReceiveAddress() ?: "未作成") }
@@ -333,7 +319,19 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
                 Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
+                    scope.launch {
+                        initialPlan.onClick(apiKey, model, objective, reasoning, onStatus = {
+                            status = it
+                            if (it == "FAILED") guideMessage = "企画生成に失敗しました"
+                        }) { plan ->
+                            result = plan.text
+                            planTitle = plan.title
+                            guideSteps = plan.steps
+                            planExpanded = true
+                            guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                            browserOpen = true
+                        }
+                    }
                 }) { Text("企画生成・拡散案を作る") }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {

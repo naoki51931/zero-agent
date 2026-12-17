@@ -11,8 +11,7 @@ import org.json.JSONObject
 
 data class OpenRouterModel(val id: String, val name: String)
 
-class OpenRouterClient {
-    private val client = OkHttpClient()
+class OpenRouterClient(private val client: OkHttpClient = OkHttpClient()) {
 
     suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
@@ -35,7 +34,18 @@ class OpenRouterClient {
         }
     }
 
-    suspend fun createPlan(apiKey: String, model: String, objective: String, reasoningEffort: String = "high"): String = withContext(Dispatchers.IO) {
+    suspend fun createInitialPlan(apiKey: String, model: String, objective: String, reasoningEffort: String = "high"): String =
+        requestPlan(apiKey, model, objective, reasoningEffort, ::initialPlanText)
+
+    suspend fun createPlan(apiKey: String, model: String, objective: String, reasoningEffort: String = "high"): String =
+        requestPlan(apiKey, model, objective, reasoningEffort) { text ->
+            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+        }
+
+    private suspend fun requestPlan(
+        apiKey: String, model: String, objective: String, reasoningEffort: String,
+        extract: (String) -> String
+    ): String = withContext(Dispatchers.IO) {
         require(apiKey.isNotBlank()) { "OpenRouter API key is required" }
         val system = """
             You are the central planning brain of ZERO AGENT.
@@ -64,7 +74,7 @@ class OpenRouterClient {
         client.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+            extract(text)
         }
     }
 }
