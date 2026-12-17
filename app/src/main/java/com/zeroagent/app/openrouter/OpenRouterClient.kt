@@ -6,6 +6,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -61,10 +62,12 @@ class OpenRouterClient {
             .header("X-Title", "Zero Agent Android")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-        }
+        client.newCall(request).execute().use { response -> readPlanContent(response) }
     }
+}
+
+internal fun readPlanContent(response: Response): String {
+    val text = response.body?.string().orEmpty()
+    if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
+    return JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
 }

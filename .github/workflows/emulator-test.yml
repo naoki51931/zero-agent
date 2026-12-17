@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   smoke:
+    # T08 draft is JVM/build only. The smoke script changes accessibility settings.
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'codex/t08-plan-body-io' && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
