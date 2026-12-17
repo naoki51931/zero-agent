@@ -55,3 +55,24 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - BUG_TRACKER.mdの96項目を調査し、再現、修正、試験、根拠、PR、実機結果を更新する。問題なしも根拠を記録する。
 - Codex/Dotsは最新main・CI確認→調査→再現試験→修正→PR→CI→台帳・README・AGENTS更新を反復する。承認・認証・実機待ちは記録し独立作業を進める。利用上限時は進捗保存。mainマージと正式公開は所有者承認を得る。自動公開CIに注意する。
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
+
+> 以下は 69e7b2e 時点の記録。今回の統合結果は末尾を参照。
+
+### 生成案の保存（D03・D04・D07 統合ドラフト）
+ファイル不在だけを初回とし、検証から置換まで同一プロセスの共通ロックを維持する。IDは文字列のまま比較する。LegacyDraftJsonTest で合成した旧行の再読込み、未対応入力のバイト保持、並行更新を確認する。#110・#141 と統合PRのCIは別々の head SHA で記録する。
+
+> 以下は 4069ed0 時点の記録。今回の統合結果は末尾を参照。
+
+### U04　初回表示の確認範囲
+通常起動の MainActivity、既存パネルからの XResearchResultsActivity.showResults、CharacterDraftActivity.onCreate → render を分けて追う。合成状態は正常な行、空配列、読込失敗、非オブジェクト、未知の status を別々に用意し、配列長と表示行数を比較する。初回表示の調査では onResume の取込処理やボタン操作を実行しない。企画の回答下書き、#173 の結果不明案内、#186 の認証待ち識別は別に扱う。
+
+### U04 追補　生成案一覧の回帰試験（#212）
+`gradle :app:testDebugUnitTest --tests com.zeroagent.app.CharacterDraftDisplayTest` で読取後の表示を確認する。CharacterDraftDisplay.rows と同じ一覧から件数を求め、旧形式や未知の status も JSONObject なら逆順で残す。#110・#142 の読込失敗時の中断、#197 の showDrafts と保存結果通知を統合する際は、読込成功後の見出しと行にだけこの処理を適用する。
+
+### D03・U04 閲覧専用表示の統合候補
+DraftScreen.Preview は見出しとタイトルのみ。Failed と Preview は操作部品の構築前に戻り、自動取込や選択結果の処理に進めない。更新時には DraftManifest.locked で原本を再読込・全件検証する。部分データを保存に転用しない。DraftScreenTest、CharacterDraftDisplayTest、LegacyDraftJsonTest で回帰確認する。
+
+基準 main 33a5be554fe5550067cf6104e6a4501e98116140（Android Build 49262516799 成功）。#142 69e7b2e789ca2596cad52f492311e6e1968cec78 と #212 4069ed081f39a07d656b5892a60a0a560cfb5342 を使用。#197 の追加変更は対象外。候補は権限変更を伴う自動試験を避けるため CI を省略。
+
+### D03/U04 重複項目の回帰確認（#214）
+Android の JSONObject は同名の値を後から置換する。DraftJsonSyntax でオブジェクト構築前に重複を拒否し、DraftScreenTest で原本のバイト一致と正常な旧形式の編集を確認する。JVM 版 org.json の例外だけに依存しない。
