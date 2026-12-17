@@ -24,8 +24,20 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare E03 display cases (PR only)
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/e03_display.py
       - name: Run offline JVM tests
         run: gradle :app:testDebugUnitTest
+      - name: Verify all E03 display cases ran
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 - <<'PYTHON'
+          import xml.etree.ElementTree as ET
+          suite = ET.parse("app/build/test-results/testDebugUnitTest/TEST-com.zeroagent.app.E03DisplayTest.xml").getroot()
+          print(suite.attrib, suite.findtext("system-out"))
+          assert [int(suite.get(k)) for k in ("tests", "skipped", "failures", "errors")] == [8, 0, 0, 0]
+          PYTHON
       - name: Build debug APK (CI validation)
         run: gradle :app:assembleDebug
       - name: Upload debug APK
