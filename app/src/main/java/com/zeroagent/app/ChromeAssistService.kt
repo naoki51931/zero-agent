@@ -681,14 +681,7 @@ class ChromeAssistService : AccessibilityService() {
         val testLog = Button(this).apply {
             text = "診断ログ保存テスト"
             setOnClickListener {
-                try {
-                    val log = XResearchLog(this@ChromeAssistService)
-                    log.record("manual_save_test")
-                    message?.text = "保存成功: " + log.location()
-                } catch (e: Exception) {
-                    message?.text = "ログ保存失敗: " + e.javaClass.simpleName +
-                        ": " + e.message.orEmpty().take(100)
-                }
+                message?.text = XResearchLog.manualSaveTest(this@ChromeAssistService)
             }
         }
         val xResults = Button(this).apply {
