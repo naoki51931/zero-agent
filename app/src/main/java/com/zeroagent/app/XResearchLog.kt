@@ -10,7 +10,29 @@ import java.util.Date
 import java.util.Locale
 
 /** Bounded, diagnostic-only event log in Downloads/ZeroAgent; never stores credentials or screen text. */
-class XResearchLog(private val context: Context) {
+class XResearchLog private constructor(private val context: Context, manual: Boolean) {
+    constructor(context: Context) : this(context, false)
+
+    companion object {
+        internal fun manualSaveTest(context: Context): String = try {
+            val log = XResearchLog(context, true)
+            // Both destinations must be judged on the same test payload.
+            log.append("manual_save_test", "")
+            val payload = log.payload()
+            diagnosticSaveMessage(
+                local = { log.fallback.writeText(payload) },
+                shared = {
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        context.contentResolver.openOutputStream(log.uri, "wt")
+                    } else null
+                },
+                payload = payload
+            )
+        } catch (_: Exception) {
+            SaveStatus.UNKNOWN.message
+        }
+    }
+
     private val entries = mutableListOf<String>()
     private val fallback = java.io.File(context.filesDir, "x_research_latest.jsonl")
     private val session = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -27,17 +49,23 @@ class XResearchLog(private val context: Context) {
 
     init {
         // Create a visible file immediately, even if validation stops the research before launch.
-        record("log_initialized")
+        if (manual) append("log_initialized", "") else record("log_initialized")
     }
 
     @Synchronized
     fun record(event: String, detail: String = "") {
+        append(event, detail)
+        runCatching { fallback.writeText(payload()) }
+        flush()
+    }
+
+    private fun payload() = entries.joinToString("\n") + "\n"
+
+    private fun append(event: String, detail: String) {
         val row = JSONObject().put("at", System.currentTimeMillis())
             .put("event", event.take(80)).put("detail", detail.take(240)).toString()
         entries.add(row)
         if (entries.size > 600) entries.removeAt(0)
-        runCatching { fallback.writeText(entries.joinToString("\n") + "\n") }
-        flush()
     }
 
     @Synchronized
