@@ -33,11 +33,29 @@ jobs:
           T07_DISPOSABLE: 'yes'
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/t07"
-          git archive HEAD | tar -x -C "$RUNNER_TEMP/t07"
-          (cd "$RUNNER_TEMP/t07" && python3 tools/t07/prepare.py && gradle :app:assembleDebug :app:assembleDebugAndroidTest)
+          for copy in t07 offline-smoke; do
+            mkdir "$RUNNER_TEMP/$copy"
+            git archive HEAD | tar -x -C "$RUNNER_TEMP/$copy"
+          done
+          (
+            cd "$RUNNER_TEMP/t07"
+            python3 tools/t07/prepare.py
+            gradle :app:assembleDebug :app:assembleDebugAndroidTest
+          )
+          cd "$RUNNER_TEMP/offline-smoke"
           python3 tools/t07/prepare.py --smoke
-      - run: gradle :app:assembleDebug
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest
+          apk=app/build/outputs/apk
+          for file in "$apk/debug/app-debug.apk" "$apk/androidTest/debug/app-debug-androidTest.apk"; do
+            expected=com.zeroagent.app
+            if [[ $file == *androidTest* ]]; then expected+=.test; fi
+            [[ $(apkanalyzer manifest application-id "$file") == "$expected" ]]
+            manifest=$(apkanalyzer manifest print "$file")
+            if grep -Fq android.permission.INTERNET <<< "$manifest"; then exit 1; fi
+            echo "Offline smoke verified $expected without INTERNET"
+          done
+      - if: github.event_name != 'pull_request'
+        run: gradle :app:assembleDebug
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -55,17 +73,26 @@ jobs:
           disable-animations: true
           script: cd "$RUNNER_TEMP/t07" && T07_DISPOSABLE=yes bash tools/t07/run.sh emulator-5554
       - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SMOKE_ROOT: ${{ github.event_name == 'pull_request' && format('{0}/offline-smoke', runner.temp) || github.workspace }}
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/emulator-smoke.sh && gradle :app:connectedDebugAndroidTest
+          script: cd "$SMOKE_ROOT" && bash scripts/emulator-smoke.sh && gradle :app:connectedDebugAndroidTest
+      - name: Verify untouched PR checkout
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          git diff --exit-code HEAD
+          test -z "$(git ls-files --others --exclude-standard)"
+          test ! -e app/src/debug/AndroidManifest.xml
+          test ! -e app/build
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: emulator-evidence
           path: |
-            emulator-evidence/
-            app/build/outputs/androidTest-results/connected/
-            app/build/reports/androidTests/connected/
+            ${{ github.event_name == 'pull_request' && format('{0}/offline-smoke', runner.temp) || github.workspace }}/emulator-evidence/
+            ${{ github.event_name == 'pull_request' && format('{0}/offline-smoke', runner.temp) || github.workspace }}/app/build/outputs/androidTest-results/connected/
+            ${{ github.event_name == 'pull_request' && format('{0}/offline-smoke', runner.temp) || github.workspace }}/app/build/reports/androidTests/connected/
