@@ -2,7 +2,10 @@ name: U08 Home offline API 35
 on:
   pull_request:
     branches: [main]
-    paths: ['tools/home-mode/**', '.github/workflows/home-mode.yml']
+    paths:
+      - 'tools/home-mode/**'
+      - '.github/workflows/home-mode.yml'
+      - 'app/src/main/java/com/zeroagent/app/MainActivity.kt'
 permissions:
   contents: read
 jobs:
