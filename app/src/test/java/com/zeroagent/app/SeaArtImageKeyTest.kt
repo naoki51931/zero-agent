@@ -46,10 +46,18 @@ class SeaArtImageKeyTest {
     }
 
     @Test fun encodedOldDirectoryCannotSupplyFreshEvidence() {
-        checkGrid(url.replace("jobs", "%6Aobs"), Status.WAIT)
+        val alias = url.replace("jobs", "%6Aobs")
+        assertNull(Evidence.asset(alias))
+        checkGrid(alias, Status.WAIT)
+        checkGrid(alias, Status.UNKNOWN, expired = true)
+        checkGrid("$alias ${url.replace("ab123456", "ab123457")}", Status.WAIT)
+        assertEquals(old, Evidence.asset("$url?signature=%6Aobs"))
+        assertNotNull(Evidence.asset(url.replace("jobs", "my%20jobs")))
     }
 
     @Test fun dotSegmentCannotSupplyFreshEvidence() {
-        checkGrid(url.replace("jobs", "jobs/."), Status.WAIT)
+        for (path in listOf("jobs/.", "tmp/../jobs", "jobs/%2e", "tmp/%2E%2e/jobs")) {
+            checkGrid(url.replace("jobs", path), Status.WAIT)
+        }
     }
 }
