@@ -39,7 +39,13 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash scripts/emulator-smoke.sh && gradle :app:connectedDebugAndroidTest
+          # MainActivity refreshes the model list at startup. Keep the smoke emulator offline.
+          script: |
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            adb shell svc data disable
+            test "$(adb shell settings get global airplane_mode_on)" = 1
+            bash scripts/emulator-smoke.sh && gradle :app:connectedDebugAndroidTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

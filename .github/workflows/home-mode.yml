@@ -1,0 +1,34 @@
+name: U08 Home offline API 35
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/home-mode/**'
+      - '.github/workflows/home-mode.yml'
+      - 'app/src/main/java/com/zeroagent/app/MainActivity.kt'
+permissions:
+  contents: read
+jobs:
+  home:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: |
+          python3 tools/home-mode/prepare.py
+          gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          script: bash tools/home-mode/run.sh
