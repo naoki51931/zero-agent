@@ -102,3 +102,10 @@ gradle :app:assembleDebug
 ### T07 下書き復元の PR 試験（#227 から派生）
 Android Emulator Smoke Test の対象 PR で、使い捨てコピーを計装ビルドし、新規 API 35 AVD で専用 ID com.zeroagent.app.t07 のみを停止する。両 APK の INTERNET と保護サービスがないことを確認してから架空企画の回答を入力する。保存同期後の生存 PID、force-stop 後の消失、別 PID で保存値と編集欄の一致、読取計装 1 件成功が揃ったときだけ T07 PASS。T07 FAIL または実行欠落は合格に含めない。
 通常の PR スモークは別 AVD でモデル取得と INTERNET を無効化し、既存の UI・サービス接続確認を維持する。自動操作は開始しない。OS メモリ圧迫、端末再起動、実機、未保存入力は対象外。
+
+### #234 レビュー修正後の実測
+修正 SHA `dcef58f5e7e87ca5fd023ff47ed79c9ca6062c1b` の [API 35 実行ログ](https://github.com/naoki51931/zero-agent/actions/runs/50212618622/job/154860587146) で、専用アプリの PID 2432 → force-stop 後に消失 → 3048、保存済みの架空回答と編集欄の一致、OK (1 test)、T07 PASS を確認した。初版 11e5c9e の 2608 → 消失 → 3252 とは別の実行。
+
+PR の smoke ジョブでは同じ HEAD から RUNNER_TEMP 内の t07 と offline-smoke に別々に展開し、ビルド出力と AVD を分ける。通常スモークの証跡は offline-smoke から収集する。通常側もアプリと計装 APK の INTERNET 不在をインストール前に確認し、MainActivity の画面、サービス初期化、接続計装、checkout の無変更検査が成功した。通常の [Android Build](https://github.com/naoki51931/zero-agent/actions/runs/50212618613) も成功し、リリース署名と公開はスキップされた。
+
+途中の 5956a33 では AVD 準備前に apkanalyzer を利用できず、試験は未実行。修正版では既存エミュレータージョブの SDK 環境で検査する。OS メモリ圧迫、端末再起動、実機、実サービス、未保存入力は未検証。
