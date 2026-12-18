@@ -103,5 +103,5 @@ cat >> "$tmp/Probe.kt" <<'KT'
     }
 }
 KT
-kotlinc -jvm-target 17 -classpath "$JSON_JAR" "$src/SettingsBackup.kt" "$tmp"/*.kt -d "$tmp/classes"
+kotlinc -jvm-target 17 -classpath "$JSON_JAR" "$src/SettingsBackup.kt" "$src/SettingsEnvelopeWriter.kt" "$tmp"/*.kt -d "$tmp/classes"
 kotlin -classpath "$cp" com.zeroagent.app.ProbeKt
