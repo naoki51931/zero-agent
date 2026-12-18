@@ -35,7 +35,15 @@ class OpenRouterClient {
         }
     }
 
-    suspend fun createPlan(apiKey: String, model: String, objective: String, reasoningEffort: String = "high"): String = withContext(Dispatchers.IO) {
+    suspend fun createPlan(
+        apiKey: String,
+        model: String,
+        objective: String,
+        reasoningEffort: String = "high",
+        readPlan: (String) -> String = { text ->
+            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+        }
+    ): String = withContext(Dispatchers.IO) {
         require(apiKey.isNotBlank()) { "OpenRouter API key is required" }
         val system = """
             You are the central planning brain of ZERO AGENT.
@@ -64,7 +72,7 @@ class OpenRouterClient {
         client.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+            readPlan(text)
         }
     }
 }
