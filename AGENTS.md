@@ -57,3 +57,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+## D10 の試験手順
+Kotlin 2.0.21 と org.json:json:20240303 を用意し、JSON_JAR に jar の絶対パスを設定して `bash scripts/test-settings-export.sh` を実行する。通常の Gradle 試験とは別に、選択結果コールバック本体と SettingsBackup.export を架空の出力先で検証する。
