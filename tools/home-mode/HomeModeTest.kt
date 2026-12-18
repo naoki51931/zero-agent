@@ -34,25 +34,33 @@ class HomeModeTest {
             val buttons = listOf("AI", "人間", "HYBRID").associateWith {
                 ui.onNode(hasText(it) and hasClickAction()).assertIsEnabled()
             }
+            // Leave room below the last button for Material's expanded touch bounds.
+            ui.onNodeWithText("Bitcoin TESTNET").performScrollTo()
             val failures = mutableListOf<String>()
             for ((label, button) in buttons) {
                 runCatching {
                     button.performScrollTo().assertIsDisplayed()
                     val node = button.fetchSemanticsNode()
                     val box = node.boundsInRoot
+                    val touch = node.touchBoundsInRoot
                     val text = ui.onNode(hasText(label), useUnmergedTree = true)
                     val layouts = mutableListOf<TextLayoutResult>()
                     text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                     val layout = layouts.single()
                     val child = text.fetchSemanticsNode()
                     val rect = child.boundsInRoot
-                    Log.i("U08", "$label visible=$box size=${node.size} text=$rect lines=${layout.lineCount}")
+                    Log.i("U08", "$label visible=$box touch=$touch size=${node.size} text=$rect lines=${layout.lineCount}")
                     // The emulator is pinned to 2 px/dp. Require the full 48dp touch target.
-                    check(box.width >= 96f && box.height >= 96f)
+                    check(touch.width >= 96f && touch.height >= 96f)
+                    check(touch.intersect(box) == box)
                     check(box.width >= node.size.width - 1 && box.height >= node.size.height - 1)
                     check(buttons.filterKeys { it != label }.values.none {
-                        box.overlaps(it.fetchSemanticsNode().boundsInRoot)
+                        touch.overlaps(it.fetchSemanticsNode().touchBoundsInRoot)
                     })
+                    if (args.getString("width") == "412") {
+                        val row = buttons.values.map { it.fetchSemanticsNode().touchBoundsInRoot }
+                        check(row.zipWithNext().all { (a, b) -> a.right <= b.left && a.top == b.top })
+                    }
                     check(rect.width >= child.size.width - 1 && rect.height >= child.size.height - 1)
                     check(box.intersect(rect) == rect && layout.layoutInput.text.text == label)
                     check(layout.getLineEnd(layout.lineCount - 1, visibleEnd = true) == label.length)
