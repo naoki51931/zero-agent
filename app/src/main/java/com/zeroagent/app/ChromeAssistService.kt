@@ -368,7 +368,7 @@ class ChromeAssistService : AccessibilityService() {
     private fun startXResearch() {
         if (xResearchActive) return
         val log = try { XResearchLog(this) } catch (e: Exception) {
-            message?.text = "ログ保存に失敗: " + e.message.orEmpty().take(120)
+            message?.text = "診断ログを保存できませんでした"
             return
         }
         activeXLog = log
@@ -537,12 +537,12 @@ class ChromeAssistService : AccessibilityService() {
                                             log?.record("image_likes_saved", "page=" + page + "; count=" + added)
                                         }
                                     } catch (e: Exception) {
-                                        log?.record("image_likes_error", e.javaClass.simpleName)
+                                        log?.record("image_likes_error")
                                     }
                                     message?.text = "X画像AI判定: $verdict（投稿単位の検証は未完了）"
                                 }
                             } catch (e: Exception) {
-                                log?.record("vision_error", e.javaClass.simpleName)
+                                log?.record("vision_error")
                                 researchEvidenceStore.saveScreenReview(screenshot, "screen_error",
                                     e.message.orEmpty().take(200))
                                 message?.text = "X画像AI判定失敗: " + e.message.orEmpty().take(90)
@@ -580,7 +580,7 @@ class ChromeAssistService : AccessibilityService() {
             } catch (e: java.util.concurrent.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                runCatching { log.record("research_stopped", "exception=" + e.javaClass.simpleName) }
+                runCatching { log.record("research_stopped", "exception") }
                 if (token == xResearchToken) message?.text = "X調査エラー: " + e.message.orEmpty().take(100)
             } finally {
                 runCatching { log.record("research_finished", "current=" + (token == xResearchToken)) }
@@ -681,14 +681,7 @@ class ChromeAssistService : AccessibilityService() {
         val testLog = Button(this).apply {
             text = "診断ログ保存テスト"
             setOnClickListener {
-                try {
-                    val log = XResearchLog(this@ChromeAssistService)
-                    log.record("manual_save_test")
-                    message?.text = "保存成功: " + log.location()
-                } catch (e: Exception) {
-                    message?.text = "ログ保存失敗: " + e.javaClass.simpleName +
-                        ": " + e.message.orEmpty().take(100)
-                }
+                message?.text = XResearchLog.manualSaveTest(this@ChromeAssistService)
             }
         }
         val xResults = Button(this).apply {
@@ -703,7 +696,7 @@ class ChromeAssistService : AccessibilityService() {
                 } catch (e: Exception) {
                     panel?.visibility = android.view.View.VISIBLE
                     message?.text = "X調査結果を開けません: " + e.message.orEmpty().take(100)
-                    runCatching { activeXLog?.record("results_open_error", e.javaClass.simpleName) }
+                    runCatching { activeXLog?.record("results_open_error") }
                 }
             }
         }

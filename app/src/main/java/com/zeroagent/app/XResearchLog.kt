@@ -4,14 +4,22 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
-import org.json.JSONObject
+import android.os.Build
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Bounded, diagnostic-only event log in Downloads/ZeroAgent; never stores credentials or screen text. */
-class XResearchLog(private val context: Context) {
-    private val entries = mutableListOf<String>()
+class XResearchLog private constructor(private val context: Context, manual: Boolean) {
+    constructor(context: Context) : this(context, false)
+
+    companion object {
+        internal fun manualSaveTest(context: Context): String = try {
+            XResearchLog(context, true).outputs.manualSaveTest(Build.VERSION.SDK_INT)
+        } catch (_: Exception) {
+            SaveStatus.UNKNOWN.message
+        }
+    }
+
     private val fallback = java.io.File(context.filesDir, "x_research_latest.jsonl")
     private val session = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     private val name = "zero_agent_x_research_" + session + ".jsonl"
@@ -25,27 +33,15 @@ class XResearchLog(private val context: Context) {
             ?: error("Cannot create diagnostic log")
     }
 
-    init {
-        // Create a visible file immediately, even if validation stops the research before launch.
-        record("log_initialized")
-    }
+    private val outputs = DiagnosticOutputs(
+        local = { fallback.writeText(it) },
+        shared = { context.contentResolver.openOutputStream(uri, "wt") }
+    )
 
-    @Synchronized
-    fun record(event: String, detail: String = "") {
-        val row = JSONObject().put("at", System.currentTimeMillis())
-            .put("event", event.take(80)).put("detail", detail.take(240)).toString()
-        entries.add(row)
-        if (entries.size > 600) entries.removeAt(0)
-        runCatching { fallback.writeText(entries.joinToString("\n") + "\n") }
-        flush()
-    }
+    // Normal research creates a visible file immediately. A manual check writes once.
+    private val log = if (manual) null else XDiagnosticLog(outputs)
 
-    @Synchronized
-    private fun flush() {
-        context.contentResolver.openOutputStream(uri, "wt")?.use { stream ->
-            stream.write((entries.joinToString("\n") + "\n").toByteArray(Charsets.UTF_8))
-        } ?: error("Cannot write diagnostic log")
-    }
+    fun record(event: String, detail: String = "") = checkNotNull(log).record(event, detail)
 
     fun location(): String = "Downloads/ZeroAgent/" + name
 }
