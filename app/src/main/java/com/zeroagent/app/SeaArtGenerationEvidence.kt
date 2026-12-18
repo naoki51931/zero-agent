@@ -11,7 +11,19 @@ internal object SeaArtGenerationEvidence {
     enum class Status { WAIT, UNKNOWN, FAILED, NEW_RESULTS }
     data class Outcome(val status: Status, val assets: List<Asset> = emptyList())
 
-    fun asset(rawUrl: String): Asset? = runCatching {
+    // A raw path can spell an old key differently. Do not rewrite it or infer CDN semantics.
+    private val encodedUnreserved = Regex("(?i)%(?:2[de]|3[0-9]|[46][1-9a-f]|[57][0-9a]|5f|7e)")
+    private data class Parsed(val asset: Asset, val path: String) {
+        fun evidence(): Asset? {
+            if (path.split('/').any { it == "." || it == ".." } ||
+                encodedUnreserved.containsMatchIn(path)) return null
+            return asset
+        }
+    }
+
+    fun asset(rawUrl: String): Asset? = parse(rawUrl)?.evidence()
+
+    private fun parse(rawUrl: String): Parsed? = runCatching {
         val u = URI(rawUrl)
         val host = u.host?.lowercase(Locale.ROOT) ?: return null
         if (!u.scheme.equals("https", true) || u.userInfo != null || (u.port != -1 && u.port != 443) ||
@@ -22,13 +34,15 @@ internal object SeaArtGenerationEvidence {
         val hash = MessageDigest.getInstance("SHA-256")
             .digest((host + path).toByteArray(Charsets.UTF_8))
             .joinToString("") { b -> "%02x".format(b.toInt() and 0xff) }
-        Asset(hash, name)
+        Parsed(Asset(hash, name), path)
     }.getOrNull()
 
     private val observedUrl = Regex("""https://[^\s<>"']+""")
 
     fun assetFromLabel(label: String): Asset? =
-        observedUrl.findAll(label).mapNotNull { asset(it.value) }.distinctBy { it.id }.toList().singleOrNull()
+        // Check uniqueness first so an ambiguous path cannot hide a second URL.
+        observedUrl.findAll(label).mapNotNull { parse(it.value) }
+            .distinctBy { it.asset.id }.toList().singleOrNull()?.evidence()
 
     fun uniqueDownloadCandidate(outcome: Outcome, grid: Grid?): Asset? =
         outcome.assets.firstOrNull { candidate ->
