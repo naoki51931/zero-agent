@@ -45,15 +45,6 @@ jobs:
           cd "$RUNNER_TEMP/offline-smoke"
           python3 tools/t07/prepare.py --smoke
           gradle :app:assembleDebug :app:assembleDebugAndroidTest
-          apk=app/build/outputs/apk
-          for file in "$apk/debug/app-debug.apk" "$apk/androidTest/debug/app-debug-androidTest.apk"; do
-            expected=com.zeroagent.app
-            if [[ $file == *androidTest* ]]; then expected+=.test; fi
-            [[ $(apkanalyzer manifest application-id "$file") == "$expected" ]]
-            manifest=$(apkanalyzer manifest print "$file")
-            if grep -Fq android.permission.INTERNET <<< "$manifest"; then exit 1; fi
-            echo "Offline smoke verified $expected without INTERNET"
-          done
       - if: github.event_name != 'pull_request'
         run: gradle :app:assembleDebug
       - name: Enable KVM
@@ -80,7 +71,10 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: cd "$SMOKE_ROOT" && bash scripts/emulator-smoke.sh && gradle :app:connectedDebugAndroidTest
+          script: >-
+            cd "$SMOKE_ROOT" &&
+            ${{ github.event_name == 'pull_request' && 'bash tools/t07/check-smoke.sh &&' || '' }}
+            bash scripts/emulator-smoke.sh && gradle :app:connectedDebugAndroidTest
       - name: Verify untouched PR checkout
         if: always() && github.event_name == 'pull_request'
         run: |
