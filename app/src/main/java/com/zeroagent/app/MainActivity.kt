@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.zeroagent.app.openrouter.OpenRouterClient
+import com.zeroagent.app.openrouter.readFollowupPlan
 import com.zeroagent.app.openrouter.OpenRouterModel
 import com.zeroagent.app.wallet.WalletManager
 import kotlinx.coroutines.launch
@@ -376,7 +377,8 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Button(
                             enabled = followupAnswer.isNotBlank() && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
                             onClick = {
-                                val answer = followupAnswer.trim()
+                                val submittedDraft = followupAnswer
+                                val answer = submittedDraft.trim()
                                 val previousPlan = result.take(6000)
                                 scope.launch {
                                     status = "PLANNING"
@@ -384,11 +386,11 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                                         val refinedGoal = objective + "\n\n前回の企画・AIの質問:\n" + previousPlan +
                                             "\n\nユーザーからの回答・追加指示:\n" + answer +
                                             "\n\n上記の回答を踏まえて、具体的な次のアクションを含む更新版企画を作成してください。"
-                                        val updated = openRouter.createPlan(apiKey, model, refinedGoal, reasoning)
+                                        val updated = openRouter.createPlan(apiKey, model, refinedGoal, reasoning, ::readFollowupPlan)
                                         result = updated
                                         planTitle = titleFromPlan(updated, objective)
                                         guideSteps = stepsFromPlan(updated)
-                                        followupAnswer = ""
+                                        if (followupAnswer == submittedDraft) followupAnswer = ""
                                         planExpanded = true
                                         status = "PLAN READY"
                                         browserOpen = true
