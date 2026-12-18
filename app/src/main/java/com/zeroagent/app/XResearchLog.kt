@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,8 +31,7 @@ class XResearchLog(private val context: Context) {
 
     @Synchronized
     fun record(event: String, detail: String = "") {
-        val row = JSONObject().put("at", System.currentTimeMillis())
-            .put("event", event.take(80)).put("detail", detail.take(240)).toString()
+        val row = XDiagnosticEvent.row(System.currentTimeMillis(), event, detail) ?: return
         entries.add(row)
         if (entries.size > 600) entries.removeAt(0)
         runCatching { fallback.writeText(entries.joinToString("\n") + "\n") }
