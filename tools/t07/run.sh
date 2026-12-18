@@ -46,17 +46,33 @@ before=$(awk '/^T07 READY / {print $3}' "$logs/write")
 stage=stop
 echo "T07 live PID=$before"
 device shell am force-stop "$pkg"
+stage=writer-exit
 rc=0
 wait "$writer" || rc=$?
+echo "T07 interrupted writer rc=$rc"
 [[ $rc == 0 || $rc == 1 ]]
 if grep -Eq 'FAILURES!!!|AssertionError|Host did not stop' "$logs/write"; then exit 1; fi
-processes=$(device shell ps -A -o PID,NAME)
-awk -v p="$pkg" -v old="$before" '
-    NR == 1 && $1 == "PID" && $2 == "NAME" { header=1 }
-    $1 == 1 { init=1 }
-    $1 == old || $2 == p { live=1 }
-    END { exit !(header && init && !live) }
-' <<< "$processes"
+# force-stop can return before the old PID has been reaped.
+stage=absence
+deadline=$((SECONDS + 10))
+while :; do
+    processes=$(device shell ps -A -o PID,NAME)
+    state=$(awk -v p="$pkg" -v old="$before" '
+        NR == 1 && $1 == "PID" && $2 == "NAME" { header=1 }
+        $1 == 1 { init=1 }
+        $1 == old { live=1 }
+        $2 == p && $1 != old { restarted=1 }
+        END {
+            if (!header || !init) exit 2
+            if (restarted) exit 3
+            print live ? "waiting" : "absent"
+        }
+    ' <<< "$processes")
+    (( SECONDS < deadline )) || exit 1
+    if [[ $state == absent ]]; then break; fi
+    echo "T07 waiting for PID=$before to disappear"
+    sleep 0.2
+done
 echo "T07 absent PID=$before"
 stage=restore
 phase coldRead | tee "$logs/read"

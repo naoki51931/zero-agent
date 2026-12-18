@@ -109,3 +109,5 @@ Android Emulator Smoke Test の対象 PR で、使い捨てコピーを計装ビ
 PR の smoke ジョブでは同じ HEAD から RUNNER_TEMP 内の t07 と offline-smoke に別々に展開し、ビルド出力と AVD を分ける。通常スモークの証跡は offline-smoke から収集する。通常側もアプリと計装 APK の INTERNET 不在をインストール前に確認し、MainActivity の画面、サービス初期化、接続計装、checkout の無変更検査が成功した。通常の [Android Build](https://github.com/naoki51931/zero-agent/actions/runs/50212618613) も成功し、リリース署名と公開はスキップされた。
 
 途中の 5956a33 では AVD 準備前に apkanalyzer を利用できず、試験は未実行。修正版では既存エミュレータージョブの SDK 環境で検査する。OS メモリ圧迫、端末再起動、実機、実サービス、未保存入力は未検証。
+
+文書追記後の [00d4c77 の再実行](https://github.com/naoki51931/zero-agent/actions/runs/50213352058/job/154863009676) は PID 2932 の生存確認後、stop 段階で失敗。消失・復元は未確認で、原因はログから特定できなかった。追補では書き手の終了と PID 消失の判定を分け、旧 PID が残る場合だけ最大 10 秒の判定期限を設けた。別 PID の先行起動や不正な一覧は失敗とする。ホスト模擬では遅延消失を受理し、残存、先行起動、同一 PID 復元を拒否した。
