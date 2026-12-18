@@ -48,7 +48,7 @@ class CharacterDraftActivity : Activity() {
         scope.launch {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
-                notify("SeaArt画像を投稿待ちへ自動登録: " + result.detail)
+                notify("SeaArt画像の取込結果（全体の完了は未確認）: " + result.detail)
                 render()
             }
         }
@@ -83,10 +83,15 @@ class CharacterDraftActivity : Activity() {
             LocalSettings(this).put("seaartActionLog", "")
             notify("操作ログをクリアしました")
         })
-        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
+        val rows = store.list()
+        val uniqueIds = uniqueDraftIds(rows)
         val handoff = LocalSettings(this)
-        if (handoff.get("seaartPendingState") == "x_post_review_pending") {
-            body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
+        val state = handoff.get("seaartPendingState")
+        body.addView(label("SeaArt操作状態: " + state.ifBlank { "未開始" } + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
+        draftSaveNotice(
+            state, handoff.get("seaartPendingId"), handoff.get("seaartXHandoffReady"), uniqueIds
+        )?.let { body.addView(label(it, 18f)) }
+        if (state == "x_post_review_pending") {
             body.addView(button("X投稿画面を開く（投稿前に確認）") {
                 val uris = handoff.get("seaartPostCopyUris").split("|")
                     .filter { it.isNotBlank() }.take(4).map(Uri::parse)
@@ -130,7 +135,7 @@ class CharacterDraftActivity : Activity() {
             scope.launch {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
                 notify(when (result.status) {
-                    "imported" -> "投稿待ちに登録: " + result.detail
+                    "imported" -> "取込結果（全体の完了は未確認）: " + result.detail
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
                     "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
                     "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
@@ -155,12 +160,12 @@ class CharacterDraftActivity : Activity() {
                 } catch (e: Exception) { notify("キャラ選択失敗: " + e.message.orEmpty().take(130)) }
             }
         })
-        val rows = store.list()
-        body.addView(label("保存済み生成案: " + rows.length() + " 件", 18f))
+        body.addView(label("保存済み生成案: " + (0 until rows.length()).count { rows.optJSONObject(it) != null } + " 件", 18f))
         for (i in rows.length() - 1 downTo 0) {
             val row = rows.optJSONObject(i) ?: continue
             val id = row.optString("id")
-            body.addView(label(row.optString("title") + " / " + row.optString("status"), 18f))
+            val position = draftPosition(row, uniqueIds)
+            body.addView(label(row.optString("title") + " / " + position.status, 18f))
             body.addView(label(row.optString("rationale")))
             body.addView(label("生成プロンプト:\n" + row.optString("prompt")))
             body.addView(label("除外プロンプト:\n" + row.optString("negative_prompt")))
@@ -230,9 +235,7 @@ class CharacterDraftActivity : Activity() {
                     addCategory(Intent.CATEGORY_OPENABLE)
                 }, 101)
             })
-            if (row.optString("status") == "ready_for_post_review") {
-                body.addView(label("画像保存済み・次工程の投稿レビュー待ち。自動投稿は行いません。"))
-            }
+            position.review?.let { body.addView(label(it)) }
         }
     }
     @Deprecated("Legacy document picker callback")
@@ -253,10 +256,9 @@ class CharacterDraftActivity : Activity() {
         pendingId = null
         val uri = data?.data ?: return
         try {
-            if (store.attachImage(id, uri)) {
-                notify("画像を端末内に保存しました。投稿準備完了")
-                render()
-            }
+            val saved = store.attachImage(id, uri)
+            notify(manualImageNotice(saved))
+            if (saved) render()
         } catch (e: Exception) { notify("画像保存失敗: " + e.message.orEmpty().take(100)) }
     }
 }
