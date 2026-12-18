@@ -115,3 +115,26 @@
 - [ ] T08：通信障害（未調査）
 - [ ] T09：新旧比較（未調査）
 - [ ] T10：公開管理（未調査）
+
+### E11/E12 下書き・中断記録の再表示（重複調査、未解決）
+
+基準 main 33a5be554fe5550067cf6104e6a4501e98116140 の README / AGENTS / BUG_TRACKER と両 workflow を確認。[push Android Build #334](https://github.com/naoki51931/zero-agent/actions/runs/49262516799) 成功。同 SHA の push でエミュ結果は取得なし。
+
+CharacterDraftActivity.render の 88–89、160–161、233–236 行の表示分岐を一時 JVM ハーネスに抜粋。設定は Map、ラベルは文字列リスト、行は org.json 20240303。Kotlin 1.9.24 / Java 21。A は「画像生成・保存が完了」、B は「画像保存済み」。チェックポイント確認済みという文言や版番号はない。再表示時に今回の取込結果も実ファイルも与えず、完了を断定するかを観測した。
+
+基準は文字列 ID 7、ready_for_post_review、image_path と image_paths の唯一の要素が draft_7_1.img、seaartPendingId と手渡し先は 7、seaartPendingState は x_post_review_pending。各行は独立した架空入力。
+
+|入力差分|main 表示|#218 行判定|
+|---|---|---|
+|現行の参照形式|A・B|ファイル未確認|
+|旧形式相当、単一 draft_7.png のみ|A・B|ファイル未確認|
+|参照両方欠落|A・B|情報不足|
+|別タスク、PendingId だけ 8|A・B|ファイル未確認|
+|途中、awaiting_generate、行 awaiting_image、参照なし|どちらもなし|awaiting_image|
+|配列末尾だけ draft_8_1.img|A・B|情報不足|
+|generation_result_unknown|B のみ|ファイル未確認|
+|行自体が数値 9|A のみ|行スキップ|
+
+#218 a4e063a の draftPosition / uniqueDraftIds と #224 d182fd8 の draftSaveNotice を個別に抽出して比較。後者は result=null、コピー名 copy で全8件「今回の保存結果は未確認」（途中・結果不明は関数単体で、画面の A 分岐には入らない）。B は行 status だけ、A は PendingState だけで発生し、両方とも既存提案と重複。#212 4069ed0 は表示可能行と件数、#179 57464cb は生成意図の曖昧さ、#202 1a15f09 は取込再実行防止、#234 3a068d8 は保存済み回答の強制停止後復元試験。いずれも今回の保存確認には使えない。
+
+独立した確認済み表示は特定できず、実装変更なし。main での誤表示は残る。Android 画面、実ストレージ、停止後の整合性、エミュ・実機・実サービスはこの比較では未検証。
