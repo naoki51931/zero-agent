@@ -21,17 +21,20 @@ internal object XSearchEvidence {
     private val resultIds = setOf("search_results_header", "search_results_title", "search_results_query", "search_results_empty", "search_empty_state")
     private val blockedIds = setOf("tweet_compose", "tweet_composer", "tweet_content", "dm_composer", "message_input",
         "login_password", "password", "login_button", "signup_button", "sign_in_button")
+    // Only UI separators may vary. Never fold these spaces inside a query.
+    private const val gap = "[ \u00a0\u3000]+"
     private val found = listOf(
-        Regex("^search results (?:for|matching) (.+)$", RegexOption.IGNORE_CASE),
-        Regex("^検索結果\\s*[:：]\\s*(.+)$"),
+        Regex("^search${gap}results${gap}(?:for|matching)${gap}(.+)$", RegexOption.IGNORE_CASE),
+        Regex("^検索結果[\\s\u00a0\u3000]*[:：][\\s\u00a0\u3000]*(.+)$"),
         Regex("^「(.+)」の検索結果$")
     )
     private val empty = listOf(
-        Regex("^no results (?:for|matching) (.+)$", RegexOption.IGNORE_CASE),
+        Regex("^no${gap}results${gap}(?:for|matching)${gap}(.+)$", RegexOption.IGNORE_CASE),
         Regex("^「(.+)」の検索結果はありません[。]?$")
     )
 
     private fun normalized(value: String): String = value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+    private fun controlLabel(value: String) = normalized(value.replace('\u00a0', ' ').replace('\u3000', ' '))
     private fun id(node: Node): String = node.resourceId.takeIf { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
     private fun quotedQuery(value: String): String {
         val s = value.trim()
@@ -50,7 +53,7 @@ internal object XSearchEvidence {
         return nodes.indices.singleOrNull { index ->
             val node = nodes[index]
             node.visible && node.editable && !node.password &&
-                (id(node) in fieldIds || (node.resourceId.isBlank() && normalized(node.hint) in searchHints))
+                (id(node) in fieldIds || (node.resourceId.isBlank() && controlLabel(node.hint) in searchHints))
         }
     }
 
@@ -59,7 +62,7 @@ internal object XSearchEvidence {
         return nodes.indices.singleOrNull { index ->
             val node = nodes[index]
             node.visible && node.clickable && !node.editable && id(node) in entryIds &&
-                labels(node).any { normalized(it) in entryLabels }
+                labels(node).any { controlLabel(it) in entryLabels }
         }
     }
 
@@ -71,21 +74,45 @@ internal object XSearchEvidence {
         return nodes.indices.singleOrNull { index ->
             val node = nodes[index]
             node.visible && node.clickable && !node.editable && id(node) in submitIds &&
-                labels(node).any { normalized(it) in submitLabels }
+                labels(node).any { controlLabel(it) in submitLabels }
         }
+    }
+
+    private fun resultMarker(node: Node) = node.visible && !node.editable && id(node) in resultIds
+
+    // An unparseable result surface must not become permission to submit.
+    fun submit(
+        nodes: List<Node>, query: String, supportsEnter: (Int) -> Boolean,
+        enter: (Int) -> Boolean, click: (Int) -> Boolean
+    ): Boolean {
+        if (nodes.any(::resultMarker)) return false
+        val index = confirmedInput(nodes, query) ?: return false
+        if (nodes[index].focused && supportsEnter(index)) return enter(index)
+        return submitButton(nodes, query)?.let(click) ?: false
     }
 
     fun destination(nodes: List<Node>, query: String): Destination {
         if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
             return Destination.UNCONFIRMED
-        val markers = nodes.filter { it.visible && !it.editable && id(it) in resultIds }.flatMap(::labels)
-        val matches = markers.mapNotNull { label ->
+        val markers = nodes.filter(::resultMarker).flatMap {
+            labels(it).ifEmpty { return Destination.UNCONFIRMED }
+        }
+        val matches = markers.map { label ->
             found.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
                 ?.let { Destination.RESULTS to quotedQuery(it) }
                 ?: empty.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
                     ?.let { Destination.EMPTY to quotedQuery(it) }
+                ?: return Destination.UNCONFIRMED
         }.distinct()
         if (matches.size != 1 || matches.single().second != normalized(query)) return Destination.UNCONFIRMED
         return matches.single().first
     }
+
+    fun observation(nodes: List<Node>, query: String): XResultRecovery.Signal =
+        if (isBlocked(nodes)) XResultRecovery.Signal.BLOCKED
+        else when (destination(nodes, query)) {
+            Destination.RESULTS -> XResultRecovery.Signal.RESULTS
+            Destination.EMPTY -> XResultRecovery.Signal.EMPTY
+            Destination.UNCONFIRMED -> XResultRecovery.Signal.PENDING
+        }
 }
