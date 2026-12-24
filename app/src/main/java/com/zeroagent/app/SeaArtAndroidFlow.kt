@@ -19,7 +19,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         accept = { settings.put("seaartPendingState", it) }
     )
     private fun label(node: AccessibilityNodeInfo): String =
-        listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).joinToString(" ").trim()
+        if (node.isPassword) "" else listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).joinToString(" ").trim()
 
     private fun trace(message: String) {
         val time = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.JAPAN)
@@ -30,10 +30,11 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
 
     suspend fun advance() {
         var state = settings.get("seaartPendingState")
-        if (state.isBlank()) return
+        if (state !in SeaArtLogin.observed) return
         val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
-        if (since <= 0 || System.currentTimeMillis() - since > 15 * 60_000L) {
-            if (state in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
+        if (since <= 0 || System.currentTimeMillis() - since !in 0L..900_000L) {
+            if (state in SeaArtLogin.downloads || (state == SeaArtAuthGate.WAITING_STATE &&
+                settings.get("seaartResumeState") in SeaArtLogin.downloads)) {
                 settings.put("seaartLastError", "今回の画像または保存を確認できず時間切れです。自動再送は行いません")
                 settings.put("seaartPendingState", "generation_result_unknown")
             } else if (!state.endsWith("_unknown")) settings.put("seaartPendingState", "")
@@ -48,43 +49,80 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             state = "awaiting_editor"
             // Continue in this pass if Chrome's editor is accessible.
         }
+        val prefs = settings
+        val run = prefs.get("seaartRun")
+        val id = prefs.get("seaartPendingId")
+        fun current() = prefs.get("seaartRun") == run && prefs.get("seaartPendingId") == id &&
+            prefs.get("seaartPendingState") == state && prefs.get("seaartPendingSince") == since.toString()
         val root = service.rootInActiveWindow ?: run { trace("rootInActiveWindow=null state=$state"); return }
         try {
             if (root.packageName?.toString() != "com.android.chrome") return
+            val waiting = state == SeaArtAuthGate.WAITING_STATE
+            val step = if (waiting) prefs.get("seaartResumeState") else state
             val nodes = mutableListOf<AccessibilityNodeInfo>()
+            var complete = true
             fun walk(node: AccessibilityNodeInfo, depth: Int) {
-                if (depth > 40 || nodes.size >= 2500) return
+                if (depth > 40 || nodes.size >= 2500) { complete = false; return }
                 nodes.add(node)
-                for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
-            }
-            walk(root, 0)
-            if (nodes.none { label(it).contains("SeaArt", true) || label(it).contains("seaart.ai", true) }) { trace("SeaArt marker missing state=$state nodes=${nodes.size}"); return }
-
-            // Credentials stay in Chrome. The pure gate sees only visibility and known markers.
-            val decision = SeaArtAuthGate.evaluate(
-                state = state,
-                resumeState = settings.get("seaartResumeState"),
-                nodes = nodes.asSequence().filter { it.isVisibleToUser }.map {
-                    SeaArtAuthGate.VisibleNode(label(it), it.isPassword)
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i)
+                    if (child == null) complete = false else walk(child, depth + 1)
+                    if (nodes.size >= 2500) { complete = false; return }
                 }
-            )
-            when (decision) {
+            }
+            fun observe(window: AccessibilityNodeInfo): SeaArtAuthGate.Decision? {
+                nodes.clear()
+                walk(window, 0)
+                val visible = nodes.asSequence().filter { it.isVisibleToUser }
+                val address = visible.singleOrNull {
+                    it.viewIdResourceName == "com.android.chrome:id/url_bar" && !it.isPassword && !it.isFocused
+                }
+                if (waiting || prefs.get("seaartLoginTicket").isNotBlank()) {
+                    if (!complete || address == null || !SeaArtLogin.site(address.text?.toString().orEmpty())) return null
+                } else if (visible.none { !it.isEditable && label(it).contains("SeaArt", true) } &&
+                    (address == null || !SeaArtLogin.site(address.text?.toString().orEmpty()))) return null
+                return SeaArtAuthGate.evaluate(state, step, visible.map {
+                    SeaArtAuthGate.VisibleNode(if (it.isEditable || it.isPassword || it == address) "" else label(it), it.isPassword)
+                })
+            }
+            when (val decision = observe(root)) {
                 is SeaArtAuthGate.Decision.Pause -> {
-                    settings.put("seaartResumeState", decision.resumeState)
-                    settings.put("seaartPendingState", SeaArtAuthGate.WAITING_STATE)
-                    settings.put("seaartLastError", "SeaArtに手動でログインしてください。認証後に自動再開します")
+                    if (!current()) return
+                    prefs.putAllDurably(
+                        "seaartResumeState" to step,
+                        "seaartLoginTicket" to (SeaArtLogin.ticket(step) { prefs.get(it) } ?: "hold"),
+                        "seaartPendingState" to SeaArtAuthGate.WAITING_STATE,
+                        "seaartLastError" to "SeaArtに手動でログインしてください。認証後に自動再開します"
+                    )
                     trace("authentication required; paused")
                     return
                 }
                 is SeaArtAuthGate.Decision.Resume -> {
-                    settings.put("seaartPendingState", decision.state)
-                    settings.put("seaartResumeState", "")
-                    settings.put("seaartLastError", "")
+                    val ticket = SeaArtLogin.ticket(step) { prefs.get(it) } ?: return
+                    if (ticket != prefs.get("seaartLoginTicket")) return
+                    val fresh = service.rootInActiveWindow ?: return
+                    try {
+                        if (fresh.packageName?.toString() != "com.android.chrome" ||
+                            fresh.windowId != root.windowId || observe(fresh) != decision) return
+                    } finally {
+                        if (fresh !== root) fresh.recycle()
+                    }
+                    if (!current() || prefs.get("seaartResumeState") != step ||
+                        prefs.get("seaartLoginTicket") != ticket || SeaArtLogin.ticket(step) { prefs.get(it) } != ticket ||
+                        System.currentTimeMillis() - since !in 0L..900_000L) return
+                    // Retain the ticket as a site-check flag until cancellation or a new run.
+                    if (!prefs.putAllDurably("seaartPendingState" to step, "seaartResumeState" to "",
+                            "seaartLastError" to "")) return
                     trace("authenticated UI detected; resuming")
                     return
                 }
-                SeaArtAuthGate.Decision.Wait -> return
-                SeaArtAuthGate.Decision.Continue -> Unit
+                SeaArtAuthGate.Decision.Wait, null -> return
+                SeaArtAuthGate.Decision.Continue -> {
+                    if (!current()) return
+                    if (prefs.get("seaartLoginTicket").isNotBlank() &&
+                        (state == "awaiting_generate" || state in SeaArtLogin.downloads) &&
+                        SeaArtLogin.ticket(state) { prefs.get(it) } == null) return
+                }
             }
 
             fun find(pattern: String): AccessibilityNodeInfo? {
@@ -702,6 +740,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     val accepted = irreversibleStep.run(
                             setOf("awaiting_generate"), "generation_submission_unknown",
                             "awaiting_download",
+                            "seaartSubmitted" to (settings.get("seaartRun") + ":" + settings.get("seaartRepeatCompleted")),
                             "seaartGenerationBaseline" to baseline.joinToString(","),
                             "seaartGenerationScope" to observed.first.scope,
                             "seaartGenerationSawBusy" to "",

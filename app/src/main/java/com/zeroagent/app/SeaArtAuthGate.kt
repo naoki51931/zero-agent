@@ -4,7 +4,7 @@ package com.zeroagent.app
 internal object SeaArtAuthGate {
     const val WAITING_STATE = "awaiting_user_login"
     private const val DEFAULT_RESUME_STATE = "awaiting_create"
-    private val signIn = Regex("(?i)^(Sign in with Google|Continue with Google|Googleでログイン|メールアドレスでログイン)$")
+    private val signIn = Regex("(?i)^(Log ?in|Sign ?in|Sign up|ログイン|サインイン|Sign in with Google|Continue with Google|Googleでログイン|メールアドレスでログイン)$")
     private val signedIn = Regex("(?i)^(マイページ|プロフィール|ログアウト|My profile|Log out|Sign out)$")
 
     data class VisibleNode(val label: String, val isPassword: Boolean = false)
