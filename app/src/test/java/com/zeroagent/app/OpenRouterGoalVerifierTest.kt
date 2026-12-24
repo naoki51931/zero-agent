@@ -28,23 +28,40 @@ class OpenRouterGoalVerifierTest {
             reply("\n { \"completed\" : true } \t")
         })
         assertEquals(1, calls)
+        assertFalse(verify { _, _ -> reply(""" { "completed" : false } """) })
         for (text in listOf(
-            """{"completed":false}""", """{"completed":"true"}""",
+            """{"completed":false,"extra":1}""", """{"completed":"true"}""",
             """{completed:true}""", """{"completed":true,"completed":false}""",
             """{"completed":true,"extra":1}""", """{"completed":true,}""",
             """prose {"completed":true}""", """{"completed":true} extra""",
             """{"completed":true""", " " 
-        )) assertFalse(text, verify { _, _ -> reply(text) })
+        )) assertStops { _, _ -> reply(text) }
     }
 
-    @Test fun failsClosedOnMalformedTruncatedHttpAndTransportErrors() = runBlocking {
+    private suspend fun assertStops(transport: OpenRouterActionGateway.Transport) {
         var calls = 0
-        assertFalse(verify { _, _ -> calls++; reply("""{"completed":true}""", "length") })
-        assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(200, "{") })
-        assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(429) })
-        assertFalse(verify { _, _ -> calls++; throw SocketTimeoutException() })
-        assertFalse(verify { _, _ -> calls++; throw IOException() })
-        assertEquals(5, calls)
+        try {
+            verify { key, payload ->
+                calls++
+                transport.send(key, payload)
+            }
+            fail("Even false would allow a follow-up proposal")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("未確認"))
+        }
+        assertEquals(1, calls)
+    }
+
+    @Test fun stopsBeforeReplanningOnInconclusiveVerification() = runBlocking {
+        assertStops { _, _ -> reply("""{"completed":true}""", "length") }
+        assertStops { _, _ -> OpenRouterActionGateway.Reply(200, "{") }
+        for (status in listOf(401, 402, 429, 503)) {
+            assertStops { _, _ -> OpenRouterActionGateway.Reply(status) }
+        }
+        assertStops { _, _ -> throw SocketTimeoutException() }
+        assertStops { _, _ -> throw IOException() }
     }
 
     @Test fun cancellationPropagatesWithoutRetry() = runBlocking {
