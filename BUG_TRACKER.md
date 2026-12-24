@@ -117,3 +117,8 @@
 - [ ] T10：公開管理（未調査）
 
 - D10 部分対応（設定のみ、基準 33a5be5）。旧出力部分のJVM模擬で直列化失敗を注入。open時に切り詰める架空の出力で3→0バイト、変更後はopen 0回・3バイト一致。#217 / #223 の取消・調査DB準備・表示、#226 の企画保存とは設定保存の呼出経路が共通。今回は呼出側を変更しない。ZIP組立、書込み中断、実SAFは未解決。
+
+### U09 料金表示・部分対応（基準 e7eb819b572b4f5e1f90a8a352cd909d0e6c0e1c）
+- MainActivity → ZeroAgentApp の OpenRouter AI 欄に見積り・実績の取得状況がないことをソースで確認し、不明の案内を追加。既存の金額誤表示は未再現。数値の表示・合算は未実装。U09 は未完了。
+- 起動時・手動 loadModels → fetchModels は id/name のみ。初回企画と追加回答 → createPlan は本文のみ。GuidedBrowser と ChromeAssistService の suggest / verifyGoal は共通ゲートで本文か失敗分類を返す。GuidedBrowser の analyzeScreenshot、PNG選択・自動判定・結果画面の ResearchVisionReviewer、結果画面から開く CharacterDraftActivity の CharacterDraftPlanner.select も本文から処理。いずれも成功時に usage.cost・トークン数・通貨を料金実績として保持しない。別系統の拡張 popup.js も提案本文を表示。既存のHTTPエラー本文は料金根拠に使えない。
+- 架空UI内のみ、同じ要求とモデルに対応する正常応答の明示額（ゼロを含む）と仮単価による推定を分離。欠落・不正・通貨不一致・切断・429・二重応答・停止後の遅延・タスクやモデル変更を模擬。実請求・実機・外部通信は未検証。L07 残高、L09 上限、全通信統合は別課題。

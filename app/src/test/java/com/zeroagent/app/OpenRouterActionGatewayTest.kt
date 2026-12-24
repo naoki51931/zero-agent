@@ -14,6 +14,24 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class OpenRouterActionGatewayTest {
+    @Test fun completionTextDoesNotExposeReportedUsage() = runBlocking {
+        for (usage in listOf("{}", """{"total_tokens":13}""",
+                """{"cost":0,"currency":"TST"}""",
+                """{"cost":0.025,"currency":"TST","total_tokens":13}""",
+                """{"cost":"invalid"}""")) {
+            var sends = 0
+            val gate = OpenRouterActionGateway { _, payload ->
+                sends++
+                assertEquals(setOf("model", "messages"), JSONObject(payload).keySet())
+                Reply(200, JSONObject(response("proposal"))
+                    .put("model", "fake/returned").put("usage", JSONObject(usage)).toString())
+            }
+            val outcome = gate.complete(key, "fake/requested", messages)
+            assertEquals("proposal", (outcome as Outcome.Content).value)
+            assertEquals(1, sends)
+        }
+    }
+
     private val model = "anthropic/claude-opus-5.5"
     private val key = "fake-key-not-a-credential"
     private val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "test"))
