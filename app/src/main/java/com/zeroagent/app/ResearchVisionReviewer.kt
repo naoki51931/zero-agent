@@ -14,14 +14,18 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 /** Explicitly opt-in screen relevance review. Not post identity verification. */
-class ResearchVisionReviewer(private val context: Context) {
+class ResearchVisionReviewer internal constructor(
+    private val request: suspend (String, String, String, String, Int) -> String
+) {
+    constructor(context: Context) : this(VisionRequest(context)::request)
+
     suspend fun reviewVerdict(key: String, model: String, goal: String, query: String, uri: String): Pair<String, String> {
         val raw = review(key, model, goal, query, uri)
-        val verdict = when {
-            raw.trim().startsWith("relevant", true) -> "screen_relevant"
-            raw.trim().startsWith("unrelated", true) -> "screen_unrelated"
-            else -> "screen_uncertain"
-        }
+        val label = Regex("""^(relevant|unrelated)(?=$|[\s:：,，.。、-])""", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.value?.lowercase()
+        val ambiguous = Regex("""\b(relevant|unrelated|uncertain)\b""", RegexOption.IGNORE_CASE)
+            .findAll(raw).drop(1).any()
+        val verdict = if (label == null || ambiguous) "screen_uncertain" else "screen_$label"
         return verdict to raw.take(500)
     }
 
@@ -34,15 +38,21 @@ class ResearchVisionReviewer(private val context: Context) {
             "character prompts, outfits and image generation, but only when visibly present. " +
             "Convert K and 万 to integers. Omit uncertain associations; return [] if none. Query: " + query.take(80)
         val raw = request(key, model, uri, prompt, 3500).trim()
-        val start = raw.indexOf('[')
-        val end = raw.lastIndexOf(']')
-        require(start >= 0 && end > start) { "画像AIの返答にJSON配列がありません: " + raw.take(120) }
-        val json = JSONArray(raw.substring(start, end + 1))
+        require(raw.startsWith('[') && raw.endsWith(']')) { "画像AIの返答がJSON配列ではありません" }
+        val tokens = org.json.JSONTokener(raw)
+        val json = JSONArray(tokens)
+        require(tokens.nextClean() == '\u0000') { "画像AIの返答に余分なデータがあります" }
         val safe = JSONArray()
         for (i in 0 until minOf(json.length(), 8)) {
             val item = json.optJSONObject(i) ?: continue
-            val excerpt = item.optString("text").trim().take(180)
-            val likes = item.optLong("likes", -1)
+            // This protocol has no post identity. Never strip extra claims into a rankable estimate.
+            if (item.length() != 2) continue
+            val excerpt = (item.opt("text") as? String)?.trim()?.take(180) ?: continue
+            val likes = when (val value = item.opt("likes")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> continue
+            }
             if (excerpt.length >= 3 && likes >= 0 && likes <= 100000000000L)
                 safe.put(JSONObject().put("text", excerpt).put("likes", likes))
         }
@@ -54,8 +64,10 @@ class ResearchVisionReviewer(private val context: Context) {
             goal.take(300) + " Query: " + query.take(80)
         return request(key, model, uri, instruction, 500)
     }
+}
 
-    private suspend fun request(key: String, model: String, uri: String, instruction: String, limit: Int): String =
+private class VisionRequest(private val context: Context) {
+    suspend fun request(key: String, model: String, uri: String, instruction: String, limit: Int): String =
         withContext(Dispatchers.IO) {
             require(key.isNotBlank() && model.isNotBlank())
             val bytes = context.contentResolver.openInputStream(Uri.parse(uri))?.use {
