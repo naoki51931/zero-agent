@@ -130,7 +130,7 @@ class ChromeAssistService : AccessibilityService() {
         val found = mutableListOf<AccessibilityNodeInfo>()
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
             if (depth > 20 || found.size >= 180 || !node.isVisibleToUser) return
-            if ((includePasswordMarkers && node.isPassword && node.isVisibleToUser) ||
+            if ((includePasswordMarkers && (node.isPassword || XSearchEvidence.isSearchGuardId(node.viewIdResourceName))) ||
                 (!node.isPassword && (node.isClickable || node.isEditable || node.text != null || node.contentDescription != null)))
                 found.add(AccessibilityNodeInfo.obtain(node))
             for (i in 0 until node.childCount) {
@@ -158,7 +158,10 @@ class ChromeAssistService : AccessibilityService() {
                     text = node.text?.toString().orEmpty(),
                     description = node.contentDescription?.toString().orEmpty(),
                     visible = node.isVisibleToUser, editable = node.isEditable,
-                    focused = node.isFocused, clickable = node.isClickable
+                    focused = node.isFocused, clickable = node.isClickable,
+                    fromX = node.packageName?.toString() == "com.twitter.android",
+                    imeEnter = Build.VERSION.SDK_INT >= 30 && node.isEditable && node.isFocused &&
+                        node.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }
                 )
             })
         } finally { items.forEach { it.recycle() } }
@@ -223,13 +226,16 @@ class ChromeAssistService : AccessibilityService() {
         items[index].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun xSubmitSearch(query: String): Boolean = withXSearchNodes { items, nodes ->
-        val index = XSearchEvidence.confirmedInput(nodes, query) ?: return@withXSearchNodes false
-        val edit = items[index]
-        if (Build.VERSION.SDK_INT >= 30 && edit.isFocused && edit.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }) {
-            return@withXSearchNodes edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+    private fun xSubmitSearch(query: String, token: Int): Boolean = withXSearchNodes { items, nodes ->
+        XSearchEvidence.submitOnce(nodes, query, Build.VERSION.SDK_INT, {
+            xIsForeground() && xResearchActive && token == xResearchToken
+        }) { index, action ->
+            when (action) {
+                XSearchEvidence.Submit.IME -> Build.VERSION.SDK_INT >= 30 &&
+                    items[index].performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                XSearchEvidence.Submit.BUTTON -> items[index].performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
         }
-        XSearchEvidence.submitButton(nodes, query)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
     }
 
     private val xVerifiedMemory by lazy { PopularPostMemory(this) }
@@ -269,6 +275,7 @@ class ChromeAssistService : AccessibilityService() {
     private suspend fun captureResearchEvidence(query: String, token: Int): XCaptureEvidence? {
         if (Build.VERSION.SDK_INT < 30) return null
         val beforeFrame = xImageFrame(query)
+        if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
         return suspendCancellableCoroutine { continuation ->
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
@@ -433,7 +440,7 @@ class ChromeAssistService : AccessibilityService() {
                 delay(500)
                 if (!xResearchActive || token != xResearchToken) break
                 // Refuse to mistake a previous result surface for a new search.
-                if (xResultDestination(query) != XSearchEvidence.Destination.UNCONFIRMED || !xSubmitSearch(query)) {
+                if (xResultDestination(query) != XSearchEvidence.Destination.UNCONFIRMED || !xSubmitSearch(query, token)) {
                     incomplete = true
                     log.record("research_stopped", "search_input_or_submission_unconfirmed")
                     message?.text = "検索欄の入力または検索操作を確認できませんでした"
