@@ -57,3 +57,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- S06 は SeaArtRoundTest と、リポジトリ直下から Kotlin/JVM 2.0.21 で実行する `bash scripts/s06/run.sh` で確認する。後者は Android 代替クラスとメモリ設定で SeaArtAndroidFlow.advance を呼ぶ。取込後の一覧復帰は模擬であり、保存・永続化・実機の証明には使わない。
