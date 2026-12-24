@@ -57,3 +57,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- X09 の回帰は XScrollRecoveryTest と、ローカルの Kotlin 2.0.21 コンパイラ・標準ライブラリ・依存 jar（coroutines 含む）を KOTLIN_CP に列挙した上での bash scripts/x09/check.sh で確認する。後者は startXResearch 本体を抽出し、時計・UI・撮影・保存先・通信先を偽装する。通常 smoke は起動時の外部通信があるため今回の検証から除外。再観測時に検索・撮影・送信・スクロールを再実行しない。
+- #244 の偽 UI は startXResearch、スクロール、検索結果照合、collectVerified、保存呼出までの実装を抽出する。ID 比較不能（UNCOMPARABLE）と旧 ID のみ（NO_PROGRESS）を区別し、画像のみへの遷移も試験する。

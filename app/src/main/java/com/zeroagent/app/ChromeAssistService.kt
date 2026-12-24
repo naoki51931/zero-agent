@@ -124,8 +124,8 @@ class ChromeAssistService : AccessibilityService() {
         return queries
     }
 
-    private fun xNodes(includePasswordMarkers: Boolean = false): List<AccessibilityNodeInfo> {
-        val root = rootInActiveWindow ?: return emptyList()
+    private fun xNodes(includePasswordMarkers: Boolean = false, snapshot: AccessibilityNodeInfo? = null): List<AccessibilityNodeInfo> {
+        val root = snapshot?.let { AccessibilityNodeInfo.obtain(it) } ?: rootInActiveWindow ?: return emptyList()
         if (root.packageName?.toString() != "com.twitter.android") { root.recycle(); return emptyList() }
         val found = mutableListOf<AccessibilityNodeInfo>()
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
@@ -147,8 +147,8 @@ class ChromeAssistService : AccessibilityService() {
     private fun xLabel(n: AccessibilityNodeInfo) =
         listOfNotNull(n.text?.toString(), n.contentDescription?.toString()).joinToString(" ").trim()
 
-    private inline fun <T> withXSearchNodes(read: (List<AccessibilityNodeInfo>, List<XSearchEvidence.Node>) -> T): T {
-        val items = xNodes(includePasswordMarkers = true)
+    private inline fun <T> withXSearchNodes(snapshot: AccessibilityNodeInfo? = null, read: (List<AccessibilityNodeInfo>, List<XSearchEvidence.Node>) -> T): T {
+        val items = xNodes(includePasswordMarkers = true, snapshot = snapshot)
         return try {
             read(items, items.map { node ->
                 if (node.isPassword) XSearchEvidence.Node(password = true)
@@ -343,11 +343,36 @@ class ChromeAssistService : AccessibilityService() {
         } finally { items.forEach { it.recycle() } }
     }
 
+    private fun xPageMatches(query: String, window: Int): Boolean {
+        val root = rootInActiveWindow ?: return false
+        return try {
+            window >= 0 && root.windowId == window && withXSearchNodes(root) { _, nodes ->
+                XSearchEvidence.destination(nodes, query) == XSearchEvidence.Destination.RESULTS
+            }
+        } finally { root.recycle() }
+    }
+
+    private fun xScrollFrame(query: String, window: Int): XScrollRecovery.Frame? {
+        val root = rootInActiveWindow ?: return null
+        return try {
+            if (root.packageName?.toString() != "com.twitter.android") return null
+            if (root.windowId != window) return null
+            withXSearchNodes(root) { _, nodes ->
+                if (XSearchEvidence.destination(nodes, query) != XSearchEvidence.Destination.RESULTS) return null
+                XScrollRecovery.Frame(root.windowId, nodes,
+                    XAccessibilityCollector.collectVerified(root).map { it.status.id }.toSet())
+            }
+        } finally { root.recycle() }
+    }
+
     /** Scroll a visible scrollable descendant rather than the non-scrollable root. */
-    private fun scrollXResults(): Boolean {
+    private fun scrollXResults(query: String, window: Int, token: Int): Boolean {
         val root = rootInActiveWindow ?: return false
         try {
             if (root.packageName?.toString() != "com.twitter.android") return false
+            if (root.windowId != window || withXSearchNodes(root) { _, nodes ->
+                    XSearchEvidence.destination(nodes, query)
+                } != XSearchEvidence.Destination.RESULTS) return false
             fun scroll(node: AccessibilityNodeInfo, depth: Int): Boolean {
                 if (depth > 25 || !node.isVisibleToUser) return false
                 for (i in 0 until node.childCount) {
@@ -355,7 +380,7 @@ class ChromeAssistService : AccessibilityService() {
                     try { if (scroll(child, depth + 1)) return true }
                     finally { child.recycle() }
                 }
-                return node.isScrollable &&
+                return node.isScrollable && xResearchActive && token == xResearchToken &&
                     node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             }
             return scroll(root, 0)
@@ -398,7 +423,7 @@ class ChromeAssistService : AccessibilityService() {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
                 var incomplete = false
-                for ((queryIndex, query) in terms.withIndex()) {
+                queries@ for ((queryIndex, query) in terms.withIndex()) {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
                 val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
@@ -470,12 +495,15 @@ class ChromeAssistService : AccessibilityService() {
                     XResultRecovery.Outcome.RESULTS -> Unit
                 }
                 log.record("search_results_verified", "index=$queryIndex")
+                val resultWindow = rootInActiveWindow?.let {
+                    try { it.windowId } finally { it.recycle() }
+                } ?: break
                 for (page in 1..5) {
                     if (!xResearchActive || token != xResearchToken) break
-                    if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                    if (!xPageMatches(query, resultWindow)) {
                         incomplete = true
                         log.record("research_stopped", "result_surface_changed; page=$page")
-                        break
+                        break@queries
                     }
                     val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
@@ -489,12 +517,12 @@ class ChromeAssistService : AccessibilityService() {
                         log.record("capture_unavailable", "page=" + page + "; screenshot failed or timed out")
                     }
                     if (!xResearchActive || token != xResearchToken ||
-                        xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                        !xPageMatches(query, resultWindow)) {
                         // Drop only the screenshot created by this interrupted collection.
                         if (screenshot != null) runCatching { contentResolver.delete(android.net.Uri.parse(screenshot), null, null) }
                         incomplete = true
                         log.record("research_stopped", "result_surface_changed_after_capture; page=$page")
-                        break
+                        break@queries
                     }
                     val saved = if (screenshot != null) xCollect(query) else 0
                     if (screenshot != null) {
@@ -557,16 +585,22 @@ class ChromeAssistService : AccessibilityService() {
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
                     if (page < 5) {
                         if (!xResearchActive || token != xResearchToken ||
-                            xResultDestination(query) != XSearchEvidence.Destination.RESULTS) break
-                        val scrolled = scrollXResults()
-                        log?.record("scroll", "page=" + page + "; success=" + scrolled)
-                        if (!scrolled) {
+                            !xPageMatches(query, resultWindow)) break@queries
+                        val outcome = XScrollRecovery.advance(query, resultWindow,
+                            active = { xResearchActive && token == xResearchToken },
+                            observe = { xScrollFrame(query, resultWindow) },
+                            scroll = { scrollXResults(query, resultWindow, token) },
+                            pause = { delay(it) })
+                        log.record("scroll", "page=$page; outcome=$outcome")
+                        if (outcome == XScrollRecovery.Outcome.CANCELLED) break
+                        if (outcome != XScrollRecovery.Outcome.READY &&
+                            outcome != XScrollRecovery.Outcome.UNCOMPARABLE) {
                             incomplete = true
-                            log.record("research_stopped", "scroll_unavailable; page=" + page)
-                            message?.text = "スクロールできず停止（画面 " + page + "/5）。ログ: " + log.location()
+                            log.record("research_stopped", "scroll=$outcome; page=$page")
+                            message?.text = "スクロール後の結果を確認できず停止（画面 $page/5）。ログ: " + log.location()
+                            if (outcome == XScrollRecovery.Outcome.CHANGED_SURFACE) break@queries
                             break
                         }
-                        delay(1600)
                     }
                 }
                 }
