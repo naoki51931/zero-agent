@@ -50,8 +50,8 @@ internal object XSearchEvidence {
         return nodes.indices.singleOrNull { index ->
             val node = nodes[index]
             node.visible && node.editable && !node.password &&
-                (id(node) in fieldIds || (node.resourceId.isBlank() && normalized(node.hint) in searchHints))
-        }
+                (id(node) in fieldIds || normalized(node.hint) in searchHints || node.focused)
+        }?.takeIf { id(nodes[it]) in fieldIds }
     }
 
     fun searchEntry(nodes: List<Node>): Int? {
@@ -76,10 +76,11 @@ internal object XSearchEvidence {
     }
 
     fun destination(nodes: List<Node>, query: String): Destination {
-        if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
+        if (query.isBlank() || isBlocked(nodes) || nodes.any { it.visible && it.editable && it.focused })
             return Destination.UNCONFIRMED
-        val markers = nodes.filter { it.visible && !it.editable && id(it) in resultIds }.flatMap(::labels)
-        val matches = markers.mapNotNull { label ->
+        val marker = nodes.singleOrNull { it.visible && !it.editable && id(it) in resultIds }
+            ?: return Destination.UNCONFIRMED
+        val matches = labels(marker).mapNotNull { label ->
             found.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
                 ?.let { Destination.RESULTS to quotedQuery(it) }
                 ?: empty.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }

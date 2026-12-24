@@ -224,11 +224,6 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     private fun xSubmitSearch(query: String): Boolean = withXSearchNodes { items, nodes ->
-        val index = XSearchEvidence.confirmedInput(nodes, query) ?: return@withXSearchNodes false
-        val edit = items[index]
-        if (Build.VERSION.SDK_INT >= 30 && edit.isFocused && edit.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }) {
-            return@withXSearchNodes edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-        }
         XSearchEvidence.submitButton(nodes, query)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
     }
 
@@ -269,6 +264,7 @@ class ChromeAssistService : AccessibilityService() {
     private suspend fun captureResearchEvidence(query: String, token: Int): XCaptureEvidence? {
         if (Build.VERSION.SDK_INT < 30) return null
         val beforeFrame = xImageFrame(query)
+        if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
         return suspendCancellableCoroutine { continuation ->
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {

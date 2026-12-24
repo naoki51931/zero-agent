@@ -49,4 +49,29 @@ class XSearchEvidenceTest {
         assertEquals(Destination.UNCONFIRMED,
             XSearchEvidence.destination(listOf(result("Search results for $query"), result("Search results for another query")), query))
     }
+
+    private fun invalidCandidates(node: Node) = listOf(
+        listOf(node.copy(resourceId = "")),
+        listOf(node.copy(resourceId = id("fixture_unknown"))),
+        listOf(node.copy(resourceId = node.resourceId.replaceBefore(":", "foreign"))),
+        listOf(node, node)
+    )
+
+    @Test fun invalidIdsAndDuplicatesCannotAuthorizeControlsOrResults() {
+        val header = result("検索結果：$query")
+        val submit = Node(id("search_submit"), clickable = true, text = "Search")
+        for (nodes in invalidCandidates(field.copy(hint = "Search X"))) {
+            assertNull(XSearchEvidence.searchField(nodes))
+            assertNull(XSearchEvidence.searchField(nodes + field))
+            assertNull(XSearchEvidence.submitButton(nodes + submit, query))
+            assertEquals(Destination.UNCONFIRMED, XSearchEvidence.destination(nodes + header, query))
+        }
+        for (nodes in invalidCandidates(submit.copy(resourceId = id("explore_tab"))))
+            assertNull(XSearchEvidence.searchEntry(nodes))
+        for (nodes in invalidCandidates(submit))
+            assertNull(XSearchEvidence.submitButton(listOf(field) + nodes, query))
+        for (nodes in invalidCandidates(header))
+            assertEquals(Destination.UNCONFIRMED, XSearchEvidence.destination(nodes, query))
+        assertEquals(Destination.RESULTS, XSearchEvidence.destination(listOf(header, header.copy(visible = false)), query))
+    }
 }
