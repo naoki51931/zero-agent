@@ -205,6 +205,7 @@ class CharacterDraftActivity : Activity() {
                 notify("SeaArtで創作→モデル→LoRA→生成を自動操作します。ログイン済みであることを確認してください")
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
+                    assistConnection.startSeaArt()
                 } catch (e: Exception) {
                     settings.put("seaartPendingState", "")
                     settings.put("seaartActionLog", settings.get("seaartActionLog") + "Chrome起動失敗: " + e.javaClass.simpleName + "\\n")

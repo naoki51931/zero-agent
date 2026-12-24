@@ -42,7 +42,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class ChromeAssistService : AccessibilityService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var connection: Any? = null
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var wm: WindowManager? = null
     private var panel: LinearLayout? = null
     private var message: TextView? = null
@@ -596,6 +597,21 @@ class ChromeAssistService : AccessibilityService() {
     private val protectedWords = Regex("login|sign.in|password|checkout|purchase|payment|delete|send|publish|submit|consent|captcha|ログイン|認証|購入|支払|削除|送信|投稿|同意|パスワード", RegexOption.IGNORE_CASE)
 
     override fun onServiceConnected() {
+        val ticket = assistConnection.connect(::releasePanel)
+        connection = ticket
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            attachPanel(ticket)
+        } catch (error: Exception) {
+            assistConnection.disconnect(ticket)
+            throw error
+        }
+    }
+
+    private fun attachPanel(ticket: Any) {
+        fun Button.onPanelClick(action: () -> Unit) {
+            setOnClickListener { if (assistConnection.owns(ticket)) action() }
+        }
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         wm = manager
         val layout = LinearLayout(this).apply {
@@ -610,7 +626,7 @@ class ChromeAssistService : AccessibilityService() {
         val choiceRow = LinearLayout(this)
         choiceRow.addView(Button(this).apply {
             text = "使う"
-            setOnClickListener {
+            onPanelClick {
                 browserConsentShown = true
                 consent.visibility = android.view.View.GONE
                 message?.text = "Zero Agentを使用中。AIの操作提案を利用できます"
@@ -618,7 +634,7 @@ class ChromeAssistService : AccessibilityService() {
         })
         choiceRow.addView(Button(this).apply {
             text = "使わない"
-            setOnClickListener {
+            onPanelClick {
                 browserConsentShown = false
                 chromeActive = false
                 consent.visibility = android.view.View.GONE
@@ -635,7 +651,7 @@ class ChromeAssistService : AccessibilityService() {
         objectiveInput = objective
         val demoStart = Button(this).apply {
             text = "お手本開始"
-            setOnClickListener {
+            onPanelClick {
                 demonstrating = true
                 demoSteps = JSONArray()
                 demoGoal = objectiveInput?.text?.toString()?.trim()?.take(150).orEmpty()
@@ -644,7 +660,7 @@ class ChromeAssistService : AccessibilityService() {
         }
         val demoStop = Button(this).apply {
             text = "お手本終了・保存"
-            setOnClickListener {
+            onPanelClick {
                 demonstrating = false
                 val prefs = getSharedPreferences("browser_demonstrations", MODE_PRIVATE)
                 val old = try { JSONArray(prefs.getString("examples", "[]")) } catch (_: Exception) { JSONArray() }
@@ -655,17 +671,17 @@ class ChromeAssistService : AccessibilityService() {
                 message?.text = "お手本を保存: " + demoSteps.length() + "操作"
             }
         }
-        val suggest = Button(this).apply { text = "AIに操作を提案"; setOnClickListener { analyze() } }
-        val accept = Button(this).apply { text = "提案を実行"; isEnabled = false; setOnClickListener { clickApproved() } }
+        val suggest = Button(this).apply { text = "AIに操作を提案"; onPanelClick { analyze() } }
+        val accept = Button(this).apply { text = "提案を実行"; isEnabled = false; onPanelClick { clickApproved() } }
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
-            setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+            onPanelClick {
+                if (autoRunning || pending) return@onPanelClick
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
                 runGoal = objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
-                if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@setOnClickListener }
+                if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@onPanelClick }
                 autoRunning = true
                 stepsRemaining = 50
                 recentActions.clear()
@@ -676,11 +692,11 @@ class ChromeAssistService : AccessibilityService() {
         }
         val xResearch = Button(this).apply {
             text = "Xアプリで市場調査（閲覧のみ）"
-            setOnClickListener { startXResearch() }
+            onPanelClick { startXResearch() }
         }
         val testLog = Button(this).apply {
             text = "診断ログ保存テスト"
-            setOnClickListener {
+            onPanelClick {
                 try {
                     val log = XResearchLog(this@ChromeAssistService)
                     log.record("manual_save_test")
@@ -693,7 +709,7 @@ class ChromeAssistService : AccessibilityService() {
         }
         val xResults = Button(this).apply {
             text = "X調査結果を見る"
-            setOnClickListener {
+            onPanelClick {
                 try {
                     runCatching { activeXLog?.record("results_opened", "activity") }
                     panel?.visibility = android.view.View.GONE
@@ -707,9 +723,10 @@ class ChromeAssistService : AccessibilityService() {
                 }
             }
         }
-        val stop = Button(this).apply { text = "停止"; setOnClickListener {
-            autoRunning = false; runToken++; stepsRemaining = 0; recentActions.clear()
-            xResearchActive = false; xResearchToken++
+        val stop = Button(this).apply { text = "停止"; onPanelClick {
+            assistConnection.stop(ticket)
+            cancelWork()
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
             runCatching { activeXLog?.record("research_stopped", "stopped_by_user") }
             proposedIndex = null; proposedAction = null; approve?.isEnabled = false
             message?.text = "停止しました。診断ログ: " + (activeXLog?.location() ?: "未作成")
@@ -732,7 +749,7 @@ class ChromeAssistService : AccessibilityService() {
         val controls = listOf(status, objective, demoStart, demoStop, suggest, accept, auto, xResearch, testLog, xResults, stop)
         val closeFloat = Button(this).apply {
             text = "× 閉じる"
-            setOnClickListener {
+            onPanelClick {
                 floatingDismissed = true
                 layout.visibility = android.view.View.GONE
             }
@@ -756,6 +773,7 @@ class ChromeAssistService : AccessibilityService() {
         var startPanelY = 0
         var moved = false
         dragHandle.setOnTouchListener { _, event ->
+            if (!assistConnection.owns(ticket)) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startRawX = event.rawX
@@ -796,7 +814,7 @@ class ChromeAssistService : AccessibilityService() {
         }
         val toggle = Button(this).apply {
             text = "小さくする"
-            setOnClickListener { setCompact(true) }
+            onPanelClick { setCompact(true) }
         }
         layout.addView(dragHandle); layout.addView(consent); layout.addView(status); layout.addView(objective); layout.addView(demoStart); layout.addView(demoStop); layout.addView(suggest); layout.addView(accept); layout.addView(auto); layout.addView(xResearch); layout.addView(testLog); layout.addView(xResults); layout.addView(stop); layout.addView(toggle); layout.addView(closeFloat)
         manager.addView(layout, params)
@@ -811,7 +829,7 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (!assistConnection.owns(connection) || event == null) return
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {
@@ -819,7 +837,7 @@ class ChromeAssistService : AccessibilityService() {
             }
             return
         }
-        if (event.packageName?.toString() == "com.android.chrome" &&
+        if (assistConnection.seaArtStarted && event.packageName?.toString() == "com.android.chrome" &&
             event.eventType in setOf(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
             val pending = LocalSettings(this).get("seaartPendingState")
@@ -843,7 +861,8 @@ class ChromeAssistService : AccessibilityService() {
                     "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate",
                     "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartNavigationPolling) {
                 seaartNavigationPolling = true
-                scope.launch {
+                val work = scope
+                work.launch {
                     try {
                         // Keep polling for the lifetime of the current SeaArt run.
                         // A fixed 90-second loop previously expired while the page
@@ -878,15 +897,16 @@ class ChromeAssistService : AccessibilityService() {
                                         "SeaArt advance error state=" + current + " " +
                                         error.javaClass.simpleName + ": " +
                                         (error.message ?: "") + "\\n").takeLast(12000))
-                                } finally { seaartFlowBusy = false }
+                                } finally { if (work === scope) seaartFlowBusy = false }
                             }
                         }
-                    } finally { seaartNavigationPolling = false }
+                    } finally { if (work === scope) seaartNavigationPolling = false }
                 }
             }
             if (pending == "download_requested" && !seaartImportPolling) {
                 seaartImportPolling = true
-                scope.launch {
+                val work = scope
+                work.launch {
                     try {
                         repeat(36) {
                             if (LocalSettings(this@ChromeAssistService).get("seaartPendingState") != "download_requested") return@launch
@@ -899,16 +919,17 @@ class ChromeAssistService : AccessibilityService() {
                             prefs.put("seaartLastError", "一致する保存済みファイルを確認できません。ダウンロードは自動でやり直しません")
                             prefs.put("seaartPendingState", "download_result_unknown")
                         }
-                    } finally { seaartImportPolling = false }
+                    } finally { if (work === scope) seaartImportPolling = false }
                 }
             }
             if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartFlowBusy) {
                 seaartFlowBusy = true
-                scope.launch {
+                val work = scope
+                work.launch {
                     try {
                         delay(900)
                         SeaArtAndroidFlow(this@ChromeAssistService).advance()
-                    } finally { seaartFlowBusy = false }
+                    } finally { if (work === scope) seaartFlowBusy = false }
                 }
             }
         }
@@ -917,7 +938,7 @@ class ChromeAssistService : AccessibilityService() {
         val isChrome = isSupportedScreen(event.packageName?.toString())
         if (isChrome) {
             browserTransitionToken++
-            val seaartActive = LocalSettings(this).get("seaartPendingState") in setOf(
+            val seaartActive = assistConnection.seaArtStarted && LocalSettings(this).get("seaartPendingState") in setOf(
                 "awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return",
                 "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
                 "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu", "download_requested")
@@ -950,12 +971,13 @@ class ChromeAssistService : AccessibilityService() {
                 approve?.isEnabled = false
                 autoRunning = false
                 runToken++
+                pending = false
             }
         }
     }
 
     private fun analyze(automatic: Boolean = false, token: Int = runToken) {
-        if (pending) return
+        if (!assistConnection.owns(connection) || pending) return
         proposedAction = null
         proposedIndex = null
         approve?.isEnabled = false
@@ -1010,6 +1032,7 @@ class ChromeAssistService : AccessibilityService() {
         message?.text = "AIが画面の文字と操作対象を解析しています…"
         pending = true
         scope.launch {
+            if (token != runToken) return@launch
             try {
                 val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 val currentUrl = visibleBrowserUrl()
@@ -1029,11 +1052,11 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (token != runToken || (automatic && !autoRunning)) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (token != runToken || (automatic && !autoRunning)) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1059,6 +1082,7 @@ class ChromeAssistService : AccessibilityService() {
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
                             val changed = succeeded && screenChanged(before)
+                            if (token != runToken) return@launch
                             if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                             rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
                             stepsRemaining--
@@ -1090,8 +1114,14 @@ class ChromeAssistService : AccessibilityService() {
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
-            } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
-            finally { pending = false }
+            } catch (e: Exception) {
+                if (token == runToken) {
+                    message?.text = "解析エラー: ${e.message?.take(120)}"
+                    if (automatic) autoRunning = false
+                }
+            } finally {
+                if (token == runToken) pending = false
+            }
         }
     }
 
@@ -1278,11 +1308,14 @@ class ChromeAssistService : AccessibilityService() {
         val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 90)).build()
+        val token = runToken
         return dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (token != runToken) return
                 panel?.visibility = android.view.View.VISIBLE
             }
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (token != runToken) return
                 panel?.visibility = android.view.View.VISIBLE
                 message?.text = "座標タップがキャンセルされました"
             }
@@ -1290,6 +1323,7 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     private fun clickApproved(automatic: Boolean = false): Boolean {
+        if (!assistConnection.owns(connection)) return false
         val index = proposedIndex ?: return false
         val action = proposedAction ?: return false
         proposedIndex = null
@@ -1323,12 +1357,68 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    override fun onUnbind(intent: Intent): Boolean {
+        assistConnection.disconnect(connection)
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        autoRunning = false
-        runToken++
-        panel?.let { wm?.removeView(it) }
-        nodes.forEach { it.recycle() }
-        scope.cancel()
+        assistConnection.disconnect(connection)
         super.onDestroy()
+    }
+
+    private fun cancelWork() {
+        runToken++
+        xResearchToken++
+        browserTransitionToken++
+        autoRunning = false
+        xResearchActive = false
+        scope.cancel()
+        pending = false
+        seaartFlowBusy = false
+        seaartImportPolling = false
+        seaartNavigationPolling = false
+        stepsRemaining = 0
+        recentActions.clear()
+        runKey = ""
+        runGoal = ""
+        runModel = ""
+        proposedIndex = null
+        proposedAction = null
+        approve?.isEnabled = false
+        nodes.forEach { it.recycle() }
+        nodes = emptyList()
+        nodeLabels = emptyList()
+        candidateBounds = emptyList()
+    }
+
+    private fun releasePanel() {
+        connection = null
+        cancelWork()
+        chromeActive = false
+        floatingDismissed = false
+        browserConsentShown = false
+        demonstrating = false
+        demoSteps = JSONArray()
+        demoGoal = ""
+        demoLastEventAt = 0L
+        activeXLog = null
+        showXResearchPanel = null
+        minimizeForResearch = null
+        panel?.let {
+            it.visibility = android.view.View.GONE
+            try {
+                wm?.removeViewImmediate(it)
+            } catch (_: IllegalArgumentException) {
+                // WindowManager already detached this overlay.
+            }
+        }
+        panel = null
+        wm = null
+        message = null
+        approve = null
+        objectiveInput = null
+        consentPanel = null
     }
 }
