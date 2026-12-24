@@ -16,7 +16,9 @@ class PopularPostMemory(context: Context) {
         val author: String,
         val text: String,
         val likes: Long,
-        val collectedAt: Long = System.currentTimeMillis()
+        val collectedAt: Long = System.currentTimeMillis(),
+        // Older cache entries have no precision evidence.
+        val likesEstimated: Boolean = true
     )
 
     @Synchronized
@@ -46,9 +48,9 @@ class PopularPostMemory(context: Context) {
         for (row in XPostRecordEvidence.deduplicate(records)) {
             val old = existing[row.status.id]
             if (old != null && old.url == row.status.url && old.text == row.content &&
-                old.author == row.status.author && old.likes == row.likes) continue
+                old.author == row.status.author && old.likes == row.likes && old.likesEstimated == row.likesEstimated) continue
             if (old == null) added++ else updated++
-            existing[row.status.id] = Post(row.status.id, row.status.url, row.status.author, row.content, row.likes, now)
+            existing[row.status.id] = Post(row.status.id, row.status.url, row.status.author, row.content, row.likes, now, row.likesEstimated)
         }
         if (added + updated > 0) persist(existing.values.sortedByDescending { it.collectedAt }.take(maxPosts))
         return VerifiedWrite(added, updated)
@@ -86,7 +88,7 @@ class PopularPostMemory(context: Context) {
             val url = o.optString("url")
             if (!isPublicStatusUrl(url, id)) return@mapNotNull null
             Post(id, url, o.optString("author"), o.optString("text"),
-                o.optLong("likes").coerceAtLeast(0), o.optLong("collectedAt"))
+                o.optLong("likes").coerceAtLeast(0), o.optLong("collectedAt"), o.optBoolean("likesEstimated", true))
         }
     } catch (_: Exception) { emptyList() }
 
@@ -95,7 +97,7 @@ class PopularPostMemory(context: Context) {
         posts.forEach { p ->
             arr.put(JSONObject().put("id", p.id).put("url", p.url)
                 .put("author", p.author).put("text", p.text)
-                .put("likes", p.likes).put("collectedAt", p.collectedAt))
+                .put("likes", p.likes).put("collectedAt", p.collectedAt).put("likesEstimated", p.likesEstimated))
         }
         val temp = File(file.parentFile, file.name + ".tmp")
         temp.writeText(arr.toString())
