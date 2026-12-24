@@ -57,3 +57,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- T06 の再現は gradle :app:testDebugUnitTest --tests com.zeroagent.app.OfflineEnduranceTest 。seed 6006、60秒上限、架空ノード、待機だけを進める偽時計、偽Transport、一時filesDirを使う。履歴のUUID・記録時刻は実装のままで、時刻順や正確なバイト数には依存しない。実時間と模擬時間を分けて記録する。
