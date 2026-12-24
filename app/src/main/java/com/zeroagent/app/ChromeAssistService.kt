@@ -171,14 +171,7 @@ class ChromeAssistService : AccessibilityService() {
         val window = rootInActiveWindow ?: return XResultRecovery.Signal.PENDING
         val owned = try { window.packageName?.toString() == "com.twitter.android" } finally { window.recycle() }
         if (!owned) return XResultRecovery.Signal.WRONG_WINDOW
-        return withXSearchNodes { _, nodes ->
-            if (XSearchEvidence.isBlocked(nodes)) XResultRecovery.Signal.BLOCKED
-            else when (XSearchEvidence.destination(nodes, query)) {
-                XSearchEvidence.Destination.RESULTS -> XResultRecovery.Signal.RESULTS
-                XSearchEvidence.Destination.EMPTY -> XResultRecovery.Signal.EMPTY
-                XSearchEvidence.Destination.UNCONFIRMED -> XResultRecovery.Signal.PENDING
-            }
-        }
+        return withXSearchNodes { _, nodes -> XSearchEvidence.observation(nodes, query) }
     }
 
     private fun xClickSearch(): Boolean = withXSearchNodes { items, nodes ->
@@ -224,12 +217,14 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     private fun xSubmitSearch(query: String): Boolean = withXSearchNodes { items, nodes ->
-        val index = XSearchEvidence.confirmedInput(nodes, query) ?: return@withXSearchNodes false
-        val edit = items[index]
-        if (Build.VERSION.SDK_INT >= 30 && edit.isFocused && edit.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }) {
-            return@withXSearchNodes edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-        }
-        XSearchEvidence.submitButton(nodes, query)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
+        XSearchEvidence.submit(nodes, query,
+            supportsEnter = { index ->
+                Build.VERSION.SDK_INT >= 30 && items[index].isFocused &&
+                    items[index].actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }
+            },
+            enter = { items[it].performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) },
+            click = { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        )
     }
 
     private val xVerifiedMemory by lazy { PopularPostMemory(this) }

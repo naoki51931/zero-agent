@@ -57,3 +57,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- X02 回帰は XSearchLanguageTest で XSearchNavigation.prepare → XSearchEvidence.submit → XResultRecovery.observe と observation を架空ノードで通す。Search と Posts 間の U+00A0 を認識しても検索語内の全角空白を半角と同一視しない。IME失敗後のボタン再送は禁止。ローカルのX関連JVM 32件合格、Androidサービス起動は未検証。
