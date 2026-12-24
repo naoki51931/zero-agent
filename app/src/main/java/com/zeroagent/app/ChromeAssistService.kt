@@ -215,22 +215,28 @@ class ChromeAssistService : AccessibilityService() {
             pause = { delay(it) }
         )
 
-    private fun xFillSearch(term: String): Boolean = withXSearchNodes { items, nodes ->
-        val index = XSearchEvidence.searchField(nodes) ?: return@withXSearchNodes false
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, term)
-        }
-        items[index].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
+    private var lastXWindowEvent: XSearchConfirmation.Window? = null
 
-    private fun xSubmitSearch(query: String): Boolean = withXSearchNodes { items, nodes ->
-        val index = XSearchEvidence.confirmedInput(nodes, query) ?: return@withXSearchNodes false
-        val edit = items[index]
-        if (Build.VERSION.SDK_INT >= 30 && edit.isFocused && edit.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id }) {
-            return@withXSearchNodes edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+    private fun xFillSearch(term: String, active: () -> Boolean): AccessibilityNodeInfo? =
+        withXSearchNodes { items, nodes ->
+            val index = XSearchEvidence.searchField(nodes) ?: return@withXSearchNodes null
+            val edit = items[index]
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, term)
+            }
+            if (!edit.refresh() || !edit.isVisibleToUser || !edit.isEnabled || !edit.isEditable ||
+                edit.isPassword || !edit.isFocused || edit.packageName?.toString() != "com.twitter.android" ||
+                lastXWindowEvent != XSearchConfirmation.Window("com.twitter.android", edit.windowId) ||
+                !active() || !edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) null
+            else AccessibilityNodeInfo.obtain(edit)
         }
-        XSearchEvidence.submitButton(nodes, query)?.let { items[it].performAction(AccessibilityNodeInfo.ACTION_CLICK) } ?: false
-    }
+
+    private fun xSubmitSearch(query: String, input: AccessibilityNodeInfo, active: () -> Boolean) =
+        XConfirmationWindow().use { snapshots ->
+            XSearchConfirmation(query).submit(input, active,
+                observe = { snapshots.read(rootInActiveWindow, lastXWindowEvent) },
+                click = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) })
+        }
 
     private val xVerifiedMemory by lazy { PopularPostMemory(this) }
 
@@ -414,26 +420,34 @@ class ChromeAssistService : AccessibilityService() {
                     break
                 }
                 if (!xResearchActive || token != xResearchToken) break
-                var filled = false
+                val active = { xResearchActive && token == xResearchToken }
+                var filled: AccessibilityNodeInfo? = null
                 for (attempt in 1..3) {
                     if (!xResearchActive || token != xResearchToken) break
-                    if (xFillSearch(query)) { filled = true; break }
+                    filled = xFillSearch(query, active)
+                    if (filled != null) break
                     log.record("search_input_retry", "attempt=$attempt")
                     delay(500L * attempt)
                 }
-                if (!xResearchActive || token != xResearchToken) break
-                if (!filled) {
+                if (filled == null) {
+                    if (!active()) break
+                    incomplete = true
                     log.record("research_stopped", "search_input_missing")
                     message?.text = "検索欄を手動で開いてから再実行してください"
                     memory.record("x.com", query, "search-input", "", "", "failed", "検索欄が見つからない")
                     break
                 }
-                memory.record("x.com", query, "search-input", "", "input requested", "unknown", "入力操作を受理。確定直前に表示内容を再確認")
-                message?.text = "検索を自動確定しています"
-                delay(500)
-                if (!xResearchActive || token != xResearchToken) break
-                // Refuse to mistake a previous result surface for a new search.
-                if (xResultDestination(query) != XSearchEvidence.Destination.UNCONFIRMED || !xSubmitSearch(query)) {
+                val submission = try {
+                    memory.record("x.com", query, "search-input", "", "input requested", "unknown", "入力操作を受理。確定直前に表示内容を再確認")
+                    message?.text = "検索を自動確定しています"
+                    delay(500)
+                    xSubmitSearch(query, filled, active)
+                } finally {
+                    filled.recycle()
+                }
+                if (!active()) break
+                log.record("search_submit", "index=$queryIndex; call=" + submission.name)
+                if (submission != XSearchConfirmation.Outcome.ACCEPTED) {
                     incomplete = true
                     log.record("research_stopped", "search_input_or_submission_unconfirmed")
                     message?.text = "検索欄の入力または検索操作を確認できませんでした"
@@ -675,7 +689,7 @@ class ChromeAssistService : AccessibilityService() {
             }
         }
         val xResearch = Button(this).apply {
-            text = "Xアプリで市場調査（閲覧のみ）"
+            text = "X公式アプリで検索を許可して調査"
             setOnClickListener { startXResearch() }
         }
         val testLog = Button(this).apply {
@@ -812,6 +826,10 @@ class ChromeAssistService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            lastXWindowEvent = XSearchConfirmation.Window(event.packageName?.toString(), event.windowId)
+        }
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {
