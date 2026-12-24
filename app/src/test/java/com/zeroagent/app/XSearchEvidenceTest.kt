@@ -49,4 +49,15 @@ class XSearchEvidenceTest {
         assertEquals(Destination.UNCONFIRMED,
             XSearchEvidence.destination(listOf(result("Search results for $query"), result("Search results for another query")), query))
     }
+
+    @Test fun restrictionControlsOverrideResultsButPostTextDoesNot() {
+        val page = listOf(result("検索結果: $query"), Node(id("tweet"), text = "ログイン CAPTCHA アクセス制限"))
+        assertEquals(Destination.RESULTS, XSearchEvidence.destination(page, query))
+        for (name in listOf("captcha", "verification_code", "account_locked", "rate_limit_exceeded")) {
+            val overlay = Node(id(name))
+            assertEquals(Destination.UNCONFIRMED, XSearchEvidence.destination(page + overlay, query))
+            assertNull(XSearchEvidence.confirmedInput(listOf(field, overlay), query))
+            assertEquals(Destination.RESULTS, XSearchEvidence.destination(page + overlay.copy(visible = false), query))
+        }
+    }
 }

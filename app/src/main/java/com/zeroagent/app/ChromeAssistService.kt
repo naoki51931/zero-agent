@@ -124,8 +124,36 @@ class ChromeAssistService : AccessibilityService() {
         return queries
     }
 
+    private var xResearchWindow = -1
+    private var xSafetyStopped = false
+
+    // Check the very tree the caller will use, including ID-only overlays outside the label sample.
+    // Once unsafe, a later clean tree cannot authorize another action in this run.
+    private fun xSafeRoot(): AccessibilityNodeInfo? {
+        if (!xResearchActive || xSafetyStopped) return null
+        val root = rootInActiveWindow
+        var budget = 1500
+        fun safe(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (--budget < 0 || depth > 40) return false
+            if (!node.isVisibleToUser) return true
+            if (node.isPassword || XSearchEvidence.blockedControl(node.viewIdResourceName.orEmpty())) return false
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: return false
+                try { if (!safe(child, depth + 1)) return false }
+                finally { child.recycle() }
+            }
+            return true
+        }
+        if (root != null && root.packageName?.toString() == "com.twitter.android" &&
+            xResearchWindow >= 0 && root.windowId == xResearchWindow && root.isVisibleToUser &&
+            safe(root, 0)) return root
+        root?.recycle()
+        xSafetyStopped = true
+        return null
+    }
+
     private fun xNodes(includePasswordMarkers: Boolean = false): List<AccessibilityNodeInfo> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val root = xSafeRoot() ?: return emptyList()
         if (root.packageName?.toString() != "com.twitter.android") { root.recycle(); return emptyList() }
         val found = mutableListOf<AccessibilityNodeInfo>()
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
@@ -168,7 +196,7 @@ class ChromeAssistService : AccessibilityService() {
         withXSearchNodes { _, nodes -> XSearchEvidence.destination(nodes, query) }
 
     private fun xSearchObservation(query: String): XResultRecovery.Signal {
-        val window = rootInActiveWindow ?: return XResultRecovery.Signal.PENDING
+        val window = xSafeRoot() ?: return XResultRecovery.Signal.BLOCKED
         val owned = try { window.packageName?.toString() == "com.twitter.android" } finally { window.recycle() }
         if (!owned) return XResultRecovery.Signal.WRONG_WINDOW
         return withXSearchNodes { _, nodes ->
@@ -186,7 +214,7 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     private fun xIsForeground(): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = xSafeRoot() ?: return false
         return try { root.packageName?.toString() == "com.twitter.android" } finally { root.recycle() }
     }
 
@@ -236,7 +264,7 @@ class ChromeAssistService : AccessibilityService() {
 
     private fun xCollectVerified(query: String): PopularPostMemory.VerifiedWrite {
         if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return PopularPostMemory.VerifiedWrite()
-        val root = rootInActiveWindow ?: return PopularPostMemory.VerifiedWrite()
+        val root = xSafeRoot() ?: return PopularPostMemory.VerifiedWrite()
         val collected = try { XAccessibilityCollector.collectVerified(root) } finally { root.recycle() }
         if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return PopularPostMemory.VerifiedWrite()
         return xVerifiedMemory.saveVerified(collected)
@@ -252,7 +280,7 @@ class ChromeAssistService : AccessibilityService() {
 
     private fun xImageFrame(query: String): XImageAssociationGuard.Frame? {
         if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
-        val root = rootInActiveWindow ?: return null
+        val root = xSafeRoot() ?: return null
         return try {
             if (root.packageName?.toString() != "com.twitter.android") return null
             val bounds = Rect().also(root::getBoundsInScreen)
@@ -269,6 +297,8 @@ class ChromeAssistService : AccessibilityService() {
     private suspend fun captureResearchEvidence(query: String, token: Int): XCaptureEvidence? {
         if (Build.VERSION.SDK_INT < 30) return null
         val beforeFrame = xImageFrame(query)
+        if (!xResearchActive || token != xResearchToken ||
+            xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
         return suspendCancellableCoroutine { continuation ->
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
@@ -345,7 +375,7 @@ class ChromeAssistService : AccessibilityService() {
 
     /** Scroll a visible scrollable descendant rather than the non-scrollable root. */
     private fun scrollXResults(): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = xSafeRoot() ?: return false
         try {
             if (root.packageName?.toString() != "com.twitter.android") return false
             fun scroll(node: AccessibilityNodeInfo, depth: Int): Boolean {
@@ -383,12 +413,15 @@ class ChromeAssistService : AccessibilityService() {
         }
         val foreground = rootInActiveWindow
         val isX = foreground?.packageName?.toString() == "com.twitter.android"
+        val initialWindow = foreground?.windowId ?: -1
         foreground?.recycle()
         if (!isX) {
             log.record("x_not_foreground")
             message?.text = "X公式アプリを前面に開いてください。ログ: " + log.location()
             return
         }
+        xResearchWindow = initialWindow
+        xSafetyStopped = false
         xResearchActive = true
         minimizeForResearch?.invoke()
         val token = ++xResearchToken
@@ -398,11 +431,14 @@ class ChromeAssistService : AccessibilityService() {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
                 var incomplete = false
-                for ((queryIndex, query) in terms.withIndex()) {
+                fun stillOnResults(query: String) = xResearchActive && token == xResearchToken &&
+                    xResultDestination(query) == XSearchEvidence.Destination.RESULTS
+                queries@ for ((queryIndex, query) in terms.withIndex()) {
+                if (!xResearchActive || token != xResearchToken || xSafetyStopped) break
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
                 val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
-                    xResearchActive && token == xResearchToken
+                    xResearchActive && token == xResearchToken && !xSafetyStopped
                 }
                 if (prepared == XSearchNavigation.Outcome.CANCELLED) break
                 log.record("search_navigation", "index=$queryIndex; outcome=" + prepared.name)
@@ -410,7 +446,7 @@ class ChromeAssistService : AccessibilityService() {
                     incomplete = true
                     log.record("research_stopped", "search_navigation_failed; index=" + queryIndex)
                     message?.text = "X検索欄を自動で開けず停止。ログ: " + log.location()
-                    memory.record("x.com", query, "search-tab", "", "", "failed", "検索画面への復帰に失敗")
+                    memory.record("x.com", "X", "search-tab", "", "", "failed", "検索画面への復帰に失敗")
                     break
                 }
                 if (!xResearchActive || token != xResearchToken) break
@@ -418,6 +454,7 @@ class ChromeAssistService : AccessibilityService() {
                 for (attempt in 1..3) {
                     if (!xResearchActive || token != xResearchToken) break
                     if (xFillSearch(query)) { filled = true; break }
+                    if (xSafetyStopped) break@queries
                     log.record("search_input_retry", "attempt=$attempt")
                     delay(500L * attempt)
                 }
@@ -425,10 +462,10 @@ class ChromeAssistService : AccessibilityService() {
                 if (!filled) {
                     log.record("research_stopped", "search_input_missing")
                     message?.text = "検索欄を手動で開いてから再実行してください"
-                    memory.record("x.com", query, "search-input", "", "", "failed", "検索欄が見つからない")
+                    memory.record("x.com", "X", "search-input", "", "", "failed", "検索欄が見つからない")
                     break
                 }
-                memory.record("x.com", query, "search-input", "", "input requested", "unknown", "入力操作を受理。確定直前に表示内容を再確認")
+                memory.record("x.com", "X", "search-input", "", "input requested", "unknown", "入力操作を受理。確定直前に表示内容を再確認")
                 message?.text = "検索を自動確定しています"
                 delay(500)
                 if (!xResearchActive || token != xResearchToken) break
@@ -437,7 +474,7 @@ class ChromeAssistService : AccessibilityService() {
                     incomplete = true
                     log.record("research_stopped", "search_input_or_submission_unconfirmed")
                     message?.text = "検索欄の入力または検索操作を確認できませんでした"
-                    memory.record("x.com", query, "search-submit", "", "", "unknown",
+                    memory.record("x.com", "X", "search-submit", "", "", "unknown",
                         "検索欄の値または確定操作が未確認")
                     break
                 }
@@ -464,7 +501,7 @@ class ChromeAssistService : AccessibilityService() {
                         }
                         log.record("research_stopped", "results_observation=" + observed.name)
                         message?.text = reason
-                        memory.record("x.com", query, "search-results", "", "", "unknown", reason)
+                        memory.record("x.com", "X", "search-results", "", "", "unknown", reason)
                         break
                     }
                     XResultRecovery.Outcome.RESULTS -> Unit
@@ -477,8 +514,8 @@ class ChromeAssistService : AccessibilityService() {
                         log.record("research_stopped", "result_surface_changed; page=$page")
                         break
                     }
-                    val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
+                    if (!stillOnResults(query)) break@queries
                     // A text-only gate misses image posts and cards with split accessibility labels.
                     val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
                     val screenshot = capture?.uri
@@ -506,6 +543,7 @@ class ChromeAssistService : AccessibilityService() {
                         val identified = xCollectVerified(query)
                         log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
                         val candidateLabels = xEvidenceLabels(query)
+                        if (!stillOnResults(query)) break@queries
                         val recorded = researchEvidenceStore.saveCaptured(query, screenshot, candidateLabels)
                         log?.record("candidates", "page=" + page + "; count=" + recorded)
                         if (LocalSettings(this@ChromeAssistService).get("autoVisionReview") == "true") {
@@ -520,12 +558,14 @@ class ChromeAssistService : AccessibilityService() {
                                         "OpenRouter model or API key is not configured")
                                 } else {
                                     message?.text = "X画像のAI関連性を判定中: $query"
+                                    if (!stillOnResults(query)) break@queries
                                     val (verdict, reason) = ResearchVisionReviewer(this@ChromeAssistService)
                                         .reviewVerdict(key, model, goal, query, screenshot)
                                     researchEvidenceStore.saveScreenReview(screenshot, verdict, reason)
-                                    log?.record("vision_result", verdict)
+                                    log?.record("vision_result")
                                     // Same explicit opt-in setting governs cloud image extraction.
                                     try {
+                                        if (!stillOnResults(query)) break@queries
                                         val likes = withTimeoutOrNull(25000L) {
                                             ResearchVisionReviewer(this@ChromeAssistService)
                                                 .extractLikes(key, model, query, screenshot)
@@ -548,10 +588,10 @@ class ChromeAssistService : AccessibilityService() {
                                 message?.text = "X画像AI判定失敗: " + e.message.orEmpty().take(90)
                             }
                         }
-                        memory.record("x.com", query, "screenshot", "", screenshot, "unknown",
+                        memory.record("x.com", "X", "screenshot", "", "", "unknown",
                             "Screen captured; $recorded text candidates linked, unverified")
                     }
-                    memory.record("x.com", query, "read-results", "", before.take(80),
+                    memory.record("x.com", "X", "read-results", "", "",
                         "unknown",
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
@@ -585,6 +625,10 @@ class ChromeAssistService : AccessibilityService() {
             } finally {
                 runCatching { log.record("research_finished", "current=" + (token == xResearchToken)) }
                 if (token == xResearchToken) {
+                    if (xSafetyStopped) {
+                        log.record("research_stopped", "unsafe_or_unverified_window")
+                        message?.text = "認証・制限または画面未確認で停止。必要なログインは本人が行ってください。自動再開しません。"
+                    }
                     xResearchActive = false
                     message?.text = message?.text.toString().take(160) + "\n診断ログ: " + log.location()
                     showXResearchPanel?.invoke()
