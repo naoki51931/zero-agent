@@ -1,0 +1,75 @@
+package com.zeroagent.app
+import kotlinx.coroutines.*
+class Fake(x:Any?=null){
+ var text=""
+ val packageName="com.twitter.android"
+ val windowId=1
+ fun recycle(){}
+ fun location()=""
+ fun record(vararg x:Any?) {if("exception" in x.joinToString()) error(x.toList().toString())}
+ fun summaryAll(x:Any)=""
+ fun delete(vararg x:Any?)=0
+ fun saveCaptured(vararg x:Any?)=0
+ fun saveScreenReview(vararg x:Any?){}
+ fun get(x:String)="false"
+ fun reviewVerdict(vararg x:Any?)="" to ""
+ fun extractLikes(vararg x:Any?)=""
+ fun saveImageLikes(vararg x:Any?)=0
+ val uri="fake"
+ val imageAnchors=emptyList<String>()
+ val added=1
+ val updated=0
+ fun launch(block:suspend ()->Unit)=runBlocking{block()}
+}
+typealias XResearchLog=Fake
+typealias EpisodeMemory=Fake
+typealias LocalSettings=Fake
+typealias ResearchVisionReviewer=Fake
+object XLocalImageAssociations{fun record(vararg a:Any?)=0}
+object android{object net{object Uri{fun parse(x:String)=x}}}
+class ChromeAssistService{
+ var xResearchActive=false
+ var xResearchToken=0
+ val minimizeForResearch:(()->Unit)?=null
+ val showXResearchPanel=minimizeForResearch
+ val message=Fake()
+ val objectiveInput=Fake()
+ val scope=Fake()
+ val rootInActiveWindow=Fake()
+ val researchEvidenceStore=Fake()
+ val contentResolver=Fake()
+ val xResearchMemory=Fake()
+ var activeXLog=Fake()
+ var actions=0
+ var submits=0
+ var elapsed=0L
+ val saved=mutableListOf<String>()
+ fun delay(t:Long){elapsed+=t}
+ fun xSearchTerms()=listOf("架空")
+ internal fun xPrepareSearch(q:String?,a:()->Boolean)=XSearchNavigation.Outcome.READY
+ fun xFillSearch(q:String)=true
+ fun xSubmitSearch(q:String):Boolean{submits++;return true}
+ internal fun xResultDestination(q:String)=XSearchEvidence.destination(if(submits==0) emptyList() else listOf(XSearchEvidence.Node("com.twitter.android:id/search_results_header",text="検索結果: 架空")),q)
+ internal fun xSearchObservation(q:String)=XResultRecovery.Signal.RESULTS
+ fun screenFingerprint()=""
+ fun hasRelevantResult(q:String)=true
+ fun captureResearchEvidence(q:String,t:Int)=Fake()
+ fun xCollect(q:String)=0
+ fun xEvidenceLabels(q:String)=emptyList<String>()
+ fun id()=when{actions==0 || actions==1 && elapsed<1900->"11111";actions==1->"22222";else->"33333"}
+ fun xCollectVerified(q:String):Fake{saved+=XPostRecordEvidence.fromCard("com.twitter.android:id/tweet","架空","https://x.com/demo/status/"+id()+"\n3 likes")!!.status.id;return Fake()}
+ fun scrollXResults():Boolean{elapsed=0;return ++actions<=2}
+ internal fun xScrollFrame(q:String,w:Int)=XScrollRecovery.Frame(1,listOf(XSearchEvidence.Node("com.twitter.android:id/search_results_header",text="検索結果: 架空")),setOf(id()))
+ fun scrollXResults(q:String,w:Int,t:Int)=scrollXResults()
+ fun xPageMatches(q:String,w:Int)=w==1 && xResultDestination(q)==XSearchEvidence.Destination.RESULTS
+
+ // START_X_RESEARCH
+
+ fun verify() {
+     startXResearch()
+     check(saved == listOf("11111", "22222", "33333")) { "Delivered to verified storage: $saved" }
+     check(submits == 1 && actions == 3) // Last scroll returns false.
+ }
+}
+
+fun main() = ChromeAssistService().verify()
