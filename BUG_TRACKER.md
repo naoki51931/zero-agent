@@ -117,3 +117,8 @@
 - [ ] T10：公開管理（未調査）
 
 - D10 部分対応（設定のみ、基準 33a5be5）。旧出力部分のJVM模擬で直列化失敗を注入。open時に切り詰める架空の出力で3→0バイト、変更後はopen 0回・3バイト一致。#217 / #223 の取消・調査DB準備・表示、#226 の企画保存とは設定保存の呼出経路が共通。今回は呼出側を変更しない。ZIP組立、書込み中断、実SAFは未解決。
+
+### A01 省電力・部分修正（継続）
+基準 e7eb819b572b4f5e1f90a8a352cd909d0e6c0e1c。ChromeAssistService の汎用解析・承認を抽出したJVM模擬で10分経過後の手動承認、自動650ms待機超過、提案応答遅延は各1クリック→0。遅延した肯定判定の達成表示あり→なし、否定判定後の追加提案要求1→0。60秒で失効し、再解析と新規承認後は1クリック。実機、短時間の画面差替え全般、操作発行後の停止、専用フローの遅延は未解決・未検証。
+
+[Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) はアイドル時に通信やジョブ等を延期する。[Battery Saver](https://developer.android.com/reference/android/os/PowerManager#isPowerSaveMode()) は端末の節電モード、[バックグラウンド制限](https://developer.android.com/topic/performance/background-optimization) はアプリ別の実行制約で機種差もある。いずれの発生も経過時間から断定しない。消灯・ロック、サービス再接続、発熱、停止の永続化、SeaArt認証復帰は別課題。

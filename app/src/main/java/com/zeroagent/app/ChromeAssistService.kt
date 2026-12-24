@@ -72,6 +72,7 @@ class ChromeAssistService : AccessibilityService() {
     private var nodes = emptyList<AccessibilityNodeInfo>()
     private var nodeLabels = emptyList<String>()
     private var candidateBounds = emptyList<android.graphics.Rect>()
+    private var proposalExpiry: ObservationExpiry? = null
     private var proposedIndex: Int? = null
     private var proposedAction: BrowserAction? = null
     private var objectiveInput: EditText? = null
@@ -660,7 +661,7 @@ class ChromeAssistService : AccessibilityService() {
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+                if (autoRunning || pending) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
@@ -954,8 +955,20 @@ class ChromeAssistService : AccessibilityService() {
         }
     }
 
+    private fun observationAllowed(expiry: ObservationExpiry, automatic: Boolean): Boolean {
+        if (automatic && !autoRunning) return false
+        if (expiry.allows(runToken, android.os.SystemClock.elapsedRealtime())) return true
+        if (automatic) autoRunning = false
+        proposedIndex = null
+        proposedAction = null
+        approve?.isEnabled = false
+        message?.text = "観測が無効になりました。画面を確認し、改めて解析してください"
+        return false
+    }
+
     private fun analyze(automatic: Boolean = false, token: Int = runToken) {
         if (pending) return
+        val expiry = ObservationExpiry(token, android.os.SystemClock.elapsedRealtime())
         proposedAction = null
         proposedIndex = null
         approve?.isEnabled = false
@@ -1021,19 +1034,22 @@ class ChromeAssistService : AccessibilityService() {
                     "; 過去の実行経験（画面変化は目標達成を意味しない）: " + experienceHints(goal) + "\n直近の試行済み操作（同じ操作を避ける）: " + recentActions.toList().takeLast(8).joinToString("; ")
                 // Verify the goal against the freshly observed controls, not against
                 // whether a click succeeded or the screen fingerprint changed.
-                if (automatic && BrowserAgent.verifyGoal(runKey, runModel, goal,
-                        "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")) {
-                    if (autoRunning && token == runToken) {
+                fun valid() = token == runToken && observationAllowed(expiry, automatic)
+                if (!valid()) return@launch
+                if (automatic) {
+                    val reached = BrowserAgent.verifyGoal(runKey, runModel, goal,
+                        "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")
+                    if (!valid()) return@launch
+                    if (reached) {
                         autoRunning = false
                         message?.text = "現在の画面から目標達成を確認しました。連続操作を終了します"
+                        return@launch
                     }
-                    return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (!valid()) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1042,6 +1058,7 @@ class ChromeAssistService : AccessibilityService() {
                     return@launch
                 }
                 if (action.type in listOf("click", "fill") && index != null && index in nodes.indices && (if (action.type == "fill") nodes[index].isEditable && action.value.length <= 300 else nodes[index].isClickable) && nodes[index].refresh() && nodes[index].isVisibleToUser) {
+                    proposalExpiry = expiry
                     proposedAction = action
                     proposedIndex = index
                     message?.text = "AI提案: ${action.explanation}\n操作: ${action.type} / 対象: ${nodeLabels.getOrNull(index)}\n入力: ${if (action.type == "fill") action.value else "なし"}"
@@ -1054,10 +1071,11 @@ class ChromeAssistService : AccessibilityService() {
                             return@launch
                         }
                         delay(650)
-                        if (autoRunning && token == runToken) {
+                        if (valid()) {
                             val learningLabel = nodeLabels.getOrNull(index).orEmpty()
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
+                            if (!autoRunning) return@launch
                             val changed = succeeded && screenChanged(before)
                             if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                             rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
@@ -1090,7 +1108,7 @@ class ChromeAssistService : AccessibilityService() {
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
-            } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
+            } catch (e: Exception) { if (token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
             finally { pending = false }
         }
     }
@@ -1270,8 +1288,9 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
-    private fun clickNodeOrTap(node: AccessibilityNodeInfo, index: Int): Boolean {
+    private fun clickNodeOrTap(node: AccessibilityNodeInfo, index: Int, expiry: ObservationExpiry, automatic: Boolean): Boolean {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        if (!observationAllowed(expiry, automatic)) return false
         val rect = candidateBounds.getOrNull(index) ?: return false
         if (rect.isEmpty) return false
         panel?.visibility = android.view.View.GONE
@@ -1292,22 +1311,28 @@ class ChromeAssistService : AccessibilityService() {
     private fun clickApproved(automatic: Boolean = false): Boolean {
         val index = proposedIndex ?: return false
         val action = proposedAction ?: return false
+        val expiry = proposalExpiry ?: return false
+        proposalExpiry = null
         proposedIndex = null
         proposedAction = null
         approve?.isEnabled = false
+        if (!observationAllowed(expiry, automatic)) return false
         val node = nodes.getOrNull(index) ?: return false
         val before = if (!automatic) screenFingerprint() else null
         val learningLabel = nodeLabels.getOrNull(index).orEmpty()
         val learningGoal = objectiveInput?.text?.toString().orEmpty().ifBlank { LocalSettings(this).get("objective") }
         val root = rootInActiveWindow
-        val name = listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).joinToString(" ")
         if (isSupportedScreen(root?.packageName?.toString()) && node.refresh() &&
             node.isVisibleToUser && (if (action.type == "fill") node.isEditable else !candidateBounds[index].isEmpty) && !node.isPassword &&
-            !protectedWords.containsMatchIn(name)) {
+            !protectedWords.containsMatchIn(listOfNotNull(node.text, node.contentDescription).joinToString(" "))) {
+            if (!observationAllowed(expiry, automatic)) {
+                root?.recycle()
+                return false
+            }
             val success = if (action.type == "fill" && action.value.length <= 300) {
                 val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, action.value) }
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            } else if (action.type == "click") clickNodeOrTap(node, index) else false
+            } else if (action.type == "click") clickNodeOrTap(node, index, expiry, automatic) else false
             message?.text = if (success) "操作しました。${if (automatic) "次の画面を確認中" else "次の操作は再提案してください"}" else "操作できませんでした"
             root?.recycle()
             if (success && !automatic) scope.launch {
