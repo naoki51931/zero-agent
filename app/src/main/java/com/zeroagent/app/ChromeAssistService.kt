@@ -366,7 +366,7 @@ class ChromeAssistService : AccessibilityService() {
         xEvidenceLabels(query).isNotEmpty()
 
     private fun startXResearch() {
-        if (xResearchActive) return
+        if (xResearchActive || autoRunning || pending) return
         val log = try { XResearchLog(this) } catch (e: Exception) {
             message?.text = "ログ保存に失敗: " + e.message.orEmpty().take(120)
             return
@@ -389,6 +389,7 @@ class ChromeAssistService : AccessibilityService() {
             message?.text = "X公式アプリを前面に開いてください。ログ: " + log.location()
             return
         }
+        clearProposal()
         xResearchActive = true
         minimizeForResearch?.invoke()
         val token = ++xResearchToken
@@ -660,12 +661,13 @@ class ChromeAssistService : AccessibilityService() {
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+                if (autoRunning || pending || xResearchActive) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
                 runGoal = objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
                 if (runKey.isBlank() || runModel.isBlank()) { message?.text = "APIキーとモデルを設定してください"; return@setOnClickListener }
+                seaArtAtAnalysis = seaArtRun(settings)
                 autoRunning = true
                 stepsRemaining = 50
                 recentActions.clear()
@@ -954,11 +956,49 @@ class ChromeAssistService : AccessibilityService() {
         }
     }
 
-    private fun analyze(automatic: Boolean = false, token: Int = runToken) {
-        if (pending) return
+    private var proposalGoal = ""
+    private var seaArtAtAnalysis = SeaArtRun("", "")
+
+    private fun clearProposal() {
         proposedAction = null
         proposedIndex = null
         approve?.isEnabled = false
+    }
+
+    private fun currentGoal() = objectiveInput?.text?.toString()?.take(500).orEmpty()
+        .ifBlank { LocalSettings(this).get("objective") }
+
+    private fun seaArtRun(settings: LocalSettings) =
+        SeaArtRun(settings.get("seaartPendingId"), settings.get("seaartPendingSince"))
+
+    // A persisted hold belongs to SeaArt. Keep unrelated browser tasks available.
+    private fun onSeaArtScreen(): Boolean {
+        val root = rootInActiveWindow ?: return true
+        try {
+            if (root.packageName?.toString() != "com.android.chrome") return false
+            val matches = root.findAccessibilityNodeInfosByText("SeaArt")
+            return try { matches.any { it.isVisibleToUser } }
+            finally { matches.forEach { it.recycle() } }
+        } finally { root.recycle() }
+    }
+
+    private fun genericTaskCurrent(automatic: Boolean): Boolean {
+        val settings = LocalSettings(this)
+        if (!xResearchActive && (automatic || proposalGoal == currentGoal()) &&
+            seaArtAtAnalysis.allowsGeneric(seaArtRun(settings), settings.get("seaartPendingState"), ::onSeaArtScreen)
+        ) return true
+        clearProposal()
+        if (automatic) autoRunning = false
+        message?.text = "専用操作の状態と目標を確認し、操作できる画面で再解析してください"
+        return false
+    }
+
+    private fun analyze(automatic: Boolean = false, token: Int = runToken) {
+        if (pending || xResearchActive || (!automatic && autoRunning)) return
+        clearProposal()
+        if (!automatic) seaArtAtAnalysis = seaArtRun(LocalSettings(this))
+        proposalGoal = if (automatic) runGoal else currentGoal()
+        if (!genericTaskCurrent(automatic)) return
         val root = rootInActiveWindow
         if (!isSupportedScreen(root?.packageName?.toString())) {
             message?.text = "ChromeまたはXアプリを開いてから実行してください"
@@ -1011,7 +1051,8 @@ class ChromeAssistService : AccessibilityService() {
         pending = true
         scope.launch {
             try {
-                val goal = if (automatic) runGoal else objectiveInput?.text?.toString()?.take(500).orEmpty().ifBlank { settings.get("objective") }
+                if (token != runToken || !genericTaskCurrent(automatic)) return@launch
+                val goal = proposalGoal
                 val currentUrl = visibleBrowserUrl()
                 val pageContext = "現在URL: ${currentUrl ?: "取得不可（推測禁止）"}\n" +
                     "現在の画面に存在する候補だけを操作すること。すでに目標ページなら遷移ボタンを探さない。ポップアップが操作を妨げている場合は、候補の閉じる/Close/×を優先する。購入・ログイン・同意は実行しない。\n" +
@@ -1029,11 +1070,11 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (token != runToken || (automatic && !autoRunning) || !genericTaskCurrent(automatic)) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (token != runToken || (automatic && !autoRunning) || !genericTaskCurrent(automatic)) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1055,6 +1096,7 @@ class ChromeAssistService : AccessibilityService() {
                         }
                         delay(650)
                         if (autoRunning && token == runToken) {
+                            if (!genericTaskCurrent(true)) return@launch
                             val learningLabel = nodeLabels.getOrNull(index).orEmpty()
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
@@ -1292,6 +1334,7 @@ class ChromeAssistService : AccessibilityService() {
     private fun clickApproved(automatic: Boolean = false): Boolean {
         val index = proposedIndex ?: return false
         val action = proposedAction ?: return false
+        if (!automatic && !genericTaskCurrent(false)) return false
         proposedIndex = null
         proposedAction = null
         approve?.isEnabled = false
