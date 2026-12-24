@@ -200,8 +200,17 @@ class CharacterDraftActivity : Activity() {
                 settings.put("seaartXHandoffReady", "")
                 settings.put("seaartLastError", "")
                 settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
-                settings.put("seaartPendingState", "awaiting_create")
-                settings.put("seaartPendingSince", System.currentTimeMillis().toString())
+                val run = java.util.UUID.randomUUID().toString()
+                if (!settings.putAllDurably(
+                        "seaartRun" to run, "seaartSubmitted" to "$run:-1",
+                        "seaartLoginTicket" to "", "seaartResumeState" to "",
+                        "seaartPendingSince" to System.currentTimeMillis().toString(),
+                        "seaartPendingState" to "awaiting_create"
+                    )) {
+                    settings.put("seaartPendingState", "")
+                    notify("SeaArtの開始状態を保存できません")
+                    return@button
+                }
                 notify("SeaArtで創作→モデル→LoRA→生成を自動操作します。ログイン済みであることを確認してください")
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
@@ -212,7 +221,10 @@ class CharacterDraftActivity : Activity() {
                 }
             })
             body.addView(button("SeaArt自動操作を中止") {
-                LocalSettings(this).put("seaartPendingState", "")
+                LocalSettings(this).putAllDurably(
+                    "seaartPendingState" to "", "seaartRun" to "",
+                    "seaartResumeState" to "", "seaartLoginTicket" to ""
+                )
                 notify("SeaArt操作を中止しました")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {
