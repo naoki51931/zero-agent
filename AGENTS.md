@@ -57,3 +57,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- T06 第2段階はCI外の独立JVM試験。Kotlin CLI 2.0.21（JVM target 17）、T06_CP に coroutines-core-jvm 1.9.0、json 20240303、JUnit 4.13.2、hamcrest-core 1.3 のローカルjarを絶対パスでコロン区切り指定し、bash scripts/t06/run.sh。既存SeaArt 19件と連続試験を実行。Flow・Importer・CharacterDraftStoreは一時コピーの時刻取得を差し替え、無関係なPlannerを除外。Evidence・AuthGate・IrreversibleStepは直接使用。開始同意後の awaiting_generate から架空ノードで進め、停止はフレーム間の状態クリア。設定、操作受付、SAF一覧・権限は代役。コピー・JSON更新は一時ファイルで実行。実Chrome、設定耐久、サービスの再接続・並行処理、同意UIは対象外。
