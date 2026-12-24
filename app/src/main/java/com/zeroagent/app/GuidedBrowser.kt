@@ -85,7 +85,7 @@ private val modalCloseScript = """
 
 /** Embedded WebView: AI proposes one action; user approves before local execution. */
 @Composable
-fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective: String, onClose: () -> Unit) {
+fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective: String, planReport: String, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val visualMemory = remember { VisualMemory(context) }
@@ -387,6 +387,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                     Text("ZERO AGENT ${index + 1}/${steps.size}", style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = { guideVisible = false }) { Text("隠す") }
                 }
+                Text(planReport, style = MaterialTheme.typography.bodySmall)
                 Text("目標: $objective", style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = autoCapture, onCheckedChange = { autoCapture = it })

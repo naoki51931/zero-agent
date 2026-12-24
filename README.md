@@ -101,3 +101,7 @@ gradle :app:assembleDebug
 
 ### D10 設定バックアップの出力準備
 暗号化済みJSONの文字列化とUTF-8変換を保存先を開く前に完了する。JVM模擬4件で準備失敗時の既存バイト保持、正常出力、開けない場合、close失敗を確認。実機・SAFは未確認。保存先を開いた後の保護や同名置換の安全性は保証しない。
+
+### U09 第2段階（部分実装）
+OpenRouter の企画生成は見積り不明。初回または追加回答の直近1通信だけ、成功HTTP応答でモデルが一致した場合に数値の usage.cost を表示します。成功後は自動で開くブラウザの吹き出し、エラー時は企画欄で確認できます。本文が読めなくても報告額がある場合があります。不明でも無料とは限りません。他機能や履歴は通算しません。
+[Usage Accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting) の例は単位フィールドなしで credits、[公式解説](https://openrouter.ai/blog/insights/cost-vs-quality-tradeoff-framework-for-agent-models/) は USD と説明しています。通常は credits、明示 USD は USD とし換算しません。実請求との照合・実機確認は未実施です。
