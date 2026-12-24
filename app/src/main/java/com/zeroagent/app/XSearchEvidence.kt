@@ -20,7 +20,11 @@ internal object XSearchEvidence {
     private val submitLabels = setOf("search", "search posts", "検索", "検索する", "ポストを検索")
     private val resultIds = setOf("search_results_header", "search_results_title", "search_results_query", "search_results_empty", "search_empty_state")
     private val blockedIds = setOf("tweet_compose", "tweet_composer", "tweet_content", "dm_composer", "message_input",
-        "login_password", "password", "login_button", "signup_button", "sign_in_button")
+        "login_password", "password", "login_button", "signup_button", "sign_in_button",
+        "captcha", "verification_code", "account_locked", "rate_limit_exceeded")
+
+    fun blockedControl(resourceId: String): Boolean =
+        resourceId.startsWith(prefix) && resourceId.removePrefix(prefix) in blockedIds
     private val found = listOf(
         Regex("^search results (?:for|matching) (.+)$", RegexOption.IGNORE_CASE),
         Regex("^検索結果\\s*[:：]\\s*(.+)$"),
@@ -43,7 +47,7 @@ internal object XSearchEvidence {
         })
     }
     private fun labels(node: Node): List<String> = listOf(node.text, node.description).filter { it.isNotBlank() }
-    fun isBlocked(nodes: List<Node>): Boolean = nodes.any { it.visible && (it.password || id(it) in blockedIds) }
+    fun isBlocked(nodes: List<Node>): Boolean = nodes.any { it.visible && (it.password || blockedControl(it.resourceId)) }
 
     fun searchField(nodes: List<Node>): Int? {
         if (isBlocked(nodes)) return null

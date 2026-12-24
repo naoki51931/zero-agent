@@ -1,0 +1,154 @@
+// Adapted from #244 (518a14d), with real navigation, fill, submit and observation.
+package com.zeroagent.app
+import kotlinx.coroutines.*
+var requests = 0
+var scenario = ""
+class Bundle { var value = ""
+ fun putCharSequence(key:String, term:String){ value=term }
+}
+object Build { object VERSION { const val SDK_INT=30 } }
+class Fake(x:Any?=null){
+ var text=""
+ val packageName="com.twitter.android"
+ val windowId=1
+ fun recycle(){}
+ fun location()=""
+ fun record(vararg x:Any?) {check(x.none { it=="架空" || it=="fake" || it.toString().contains("exception=") })}
+ fun collect(q:String, labels:List<String>)=labels.size
+ fun summaryAll(x:Any)=""
+ fun delete(vararg x:Any?)=0
+ fun saveCaptured(vararg x:Any?)=0
+ fun saveScreenReview(vararg x:Any?){}
+ fun get(x:String)=if(scenario=="local") "false" else "true"
+ fun reviewVerdict(vararg x:Any?)=run { requests++; "ok" to "" }
+ fun extractLikes(vararg x:Any?)=run { requests++; "" }
+ fun saveImageLikes(vararg x:Any?)=0
+ val uri="fake"
+ val imageAnchors=emptyList<String>()
+ val added=1
+ val updated=0
+ fun launch(block:suspend ()->Unit)=runBlocking{block()}
+}
+typealias XResearchLog=Fake
+typealias EpisodeMemory=Fake
+typealias LocalSettings=Fake
+typealias ResearchVisionReviewer=Fake
+object XLocalImageAssociations{fun record(vararg a:Any?)=0}
+object android{object net{object Uri{fun parse(x:String)=x}}}
+class AccessibilityNodeInfo(
+    val viewIdResourceName: String? = null,
+    val text: String? = null,
+    val contentDescription: String? = null,
+    val windowId: Int = 1,
+    val packageName: String = "com.twitter.android",
+    val children: List<AccessibilityNodeInfo> = emptyList(),
+    val input: ((String)->Boolean)? = null,
+    val button: Boolean = false,
+    val action: (() -> Boolean)? = null
+) {
+    val childCount get() = children.size
+    val isVisibleToUser = true
+    val isPassword = false
+    val isEditable get() = input != null
+    val isClickable get() = button
+    val isFocused = false
+    val isScrollable get() = !button && action != null
+    val hintText: String? = null
+    class AccessibilityAction(val id:Int) { companion object { val ACTION_IME_ENTER=AccessibilityAction(1) } }
+    val actionList=emptyList<AccessibilityAction>()
+    fun performAction(code:Int,args:Bundle)=input!!(args.value)
+    fun performAction(code: Int) = action!!()
+    fun getChild(i: Int): AccessibilityNodeInfo? = children[i]
+    fun recycle() {}
+    companion object {
+        const val ACTION_CLICK=2
+        const val ACTION_SET_TEXT=3
+        const val ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE="text"
+        const val ACTION_SCROLL_FORWARD = 4096
+        fun obtain(node: AccessibilityNodeInfo) = node
+    }
+}
+
+class PopularPostMemory(val service: ChromeAssistService) {
+    data class VerifiedWrite(val added: Int = 0, val updated: Int = 0)
+    internal fun saveVerified(records: List<XPostRecordEvidence.Record>): VerifiedWrite {
+        service.saved += records.map { it.status.id }
+        return VerifiedWrite(records.size)
+    }
+}
+
+class ChromeAssistService {
+ var xResearchActive=false
+ var xResearchToken=0
+ val minimizeForResearch:(()->Unit)?=null
+ val showXResearchPanel=minimizeForResearch
+ val message=Fake()
+ val objectiveInput=Fake()
+ val scope=Fake()
+ val rootInActiveWindow: AccessibilityNodeInfo
+     get() {
+         val prefix = "com.twitter.android:id/"
+         val nodes = mutableListOf<AccessibilityNodeInfo>()
+         if (submits > 0) {
+             nodes += AccessibilityNodeInfo(prefix + "search_results_header", "検索結果: 架空")
+             nodes += AccessibilityNodeInfo(prefix+"tweet", "架空 ログイン CAPTCHA アクセス制限",
+                 "https://x.com/demo/status/11111\n3 likes")
+         }
+         nodes += AccessibilityNodeInfo(prefix+"search_input", term, input={term=it; fills++;true})
+         nodes += AccessibilityNodeInfo(prefix+"search_submit","検索",button=true,action={submits++;true})
+         if (scenario=="initial" || submits>0 && (scenario=="overlay" ||
+             scenario=="late" && requests>0 || scenario=="scroll" && actions>0 && observations++==0))
+             nodes += AccessibilityNodeInfo(prefix+marker, "ログイン")
+         return AccessibilityNodeInfo(children=nodes,
+             windowId=if(submits>0 && scenario=="window") 2 else 1,
+             packageName=if(submits>0 && scenario=="foreign") "other" else "com.twitter.android",
+             action={actions++;actions==1})
+     }
+ var observations=0
+ var marker="rate_limit_exceeded"
+ var fills=0
+ var term=""
+ val GLOBAL_ACTION_BACK=1
+ fun performGlobalAction(code:Int):Boolean=error("unexpected back")
+ var captures = 0
+ val researchEvidenceStore=Fake()
+ val contentResolver=Fake()
+ val xResearchMemory=Fake()
+ var activeXLog=Fake()
+ var actions=0
+ var submits=0
+ var elapsed=0L
+ val saved=mutableListOf<String>()
+ fun delay(t:Long){if(scenario=="cancel" && submits>0) xResearchActive=false}
+ fun xSearchTerms()=if(scenario=="scroll") listOf("架空","次語") else listOf("架空")
+ fun captureResearchEvidence(q:String,t:Int)=Fake().also { captures++ }
+
+ // START_X_RESEARCH
+ fun verify():Boolean {
+     requests=0
+     startXResearch()
+     val actual=listOf(fills,submits,captures,requests,actions,saved.size)
+     val expected=when(scenario){
+         "initial" -> listOf(0,0,0,0,0,0)
+         "normal","local" -> listOf(1,1,2,if(scenario=="local") 0 else 4,2,2)
+         "late" -> listOf(1,1,1,1,0,1)
+         "scroll" -> listOf(1,1,1,2,1,1)
+         else -> listOf(1,1,0,0,0,0)
+     }
+     println("$scenario $marker $actual")
+     return actual==expected && !xResearchActive
+ }
+}
+
+fun main(){
+ var ok=true
+ for(case in listOf("normal","local","initial","overlay","window","foreign","cancel","late","scroll")){
+     scenario=case
+     if(!ChromeAssistService().verify()) ok=false
+ }
+ scenario="overlay"
+ for(id in listOf("login_button","captcha","verification_code","account_locked")){
+     if(!ChromeAssistService().apply{marker=id}.verify()) ok=false
+ }
+ check(ok)
+}
