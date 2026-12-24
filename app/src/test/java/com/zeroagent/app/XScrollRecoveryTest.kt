@@ -43,8 +43,14 @@ class XScrollRecoveryTest {
     }
 
     @Test fun noVerifiedBaselineKeepsImagePath() {
-        assertEquals(Outcome.READY, advance(frame(), frame()))
+        assertEquals(Outcome.UNCOMPARABLE, advance(frame(), frame()))
         assertEquals(listOf(1600L), waits)
+    }
+
+    @Test fun imageOnlyDestinationIsNotMistakenForAnUnchangedCard() {
+        assertEquals(Outcome.UNCOMPARABLE, advance(first, frame(), frame(), frame()))
+        assertEquals(3, waits.size)
+        assertEquals(1, actions)
     }
 
     @Test fun noProgressIncludingConflictingCardsIsBounded() {

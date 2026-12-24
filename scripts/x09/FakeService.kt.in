@@ -27,7 +27,41 @@ typealias LocalSettings=Fake
 typealias ResearchVisionReviewer=Fake
 object XLocalImageAssociations{fun record(vararg a:Any?)=0}
 object android{object net{object Uri{fun parse(x:String)=x}}}
-class ChromeAssistService{
+class AccessibilityNodeInfo(
+    val viewIdResourceName: String? = null,
+    val text: String? = null,
+    val contentDescription: String? = null,
+    val windowId: Int = 1,
+    val packageName: String = "com.twitter.android",
+    val children: List<AccessibilityNodeInfo> = emptyList(),
+    val action: (() -> Boolean)? = null
+) {
+    val childCount get() = children.size
+    val isVisibleToUser = true
+    val isPassword = false
+    val isEditable = false
+    val isClickable = false
+    val isFocused = false
+    val isScrollable get() = action != null
+    val hintText: String? = null
+    fun performAction(code: Int) = action!!()
+    fun getChild(i: Int): AccessibilityNodeInfo? = children[i]
+    fun recycle() {}
+    companion object {
+        const val ACTION_SCROLL_FORWARD = 4096
+        fun obtain(node: AccessibilityNodeInfo) = node
+    }
+}
+
+class PopularPostMemory(val service: ChromeAssistService) {
+    data class VerifiedWrite(val added: Int = 0, val updated: Int = 0)
+    internal fun saveVerified(records: List<XPostRecordEvidence.Record>): VerifiedWrite {
+        service.saved += records.map { it.status.id }
+        return VerifiedWrite(records.size)
+    }
+}
+
+class ChromeAssistService(val imageOnly: Boolean = false) {
  var xResearchActive=false
  var xResearchToken=0
  val minimizeForResearch:(()->Unit)?=null
@@ -35,7 +69,23 @@ class ChromeAssistService{
  val message=Fake()
  val objectiveInput=Fake()
  val scope=Fake()
- val rootInActiveWindow=Fake()
+ val rootInActiveWindow: AccessibilityNodeInfo
+     get() {
+         val prefix = "com.twitter.android:id/"
+         val nodes = mutableListOf<AccessibilityNodeInfo>()
+         if (submits > 0) {
+             nodes += AccessibilityNodeInfo(prefix + "search_results_header", "検索結果: 架空")
+             if (!imageOnly || actions == 0) {
+                 nodes += AccessibilityNodeInfo(prefix + "tweet", "架空",
+                     "https://x.com/demo/status/" + id() + "\n3 likes")
+             } else nodes += AccessibilityNodeInfo(prefix + "photo", contentDescription = "画像")
+         }
+         return AccessibilityNodeInfo(children = nodes, action = {
+             elapsed = 0
+             ++actions <= if (imageOnly) 1 else 2
+         })
+     }
+ var captures = 0
  val researchEvidenceStore=Fake()
  val contentResolver=Fake()
  val xResearchMemory=Fake()
@@ -49,27 +99,28 @@ class ChromeAssistService{
  internal fun xPrepareSearch(q:String?,a:()->Boolean)=XSearchNavigation.Outcome.READY
  fun xFillSearch(q:String)=true
  fun xSubmitSearch(q:String):Boolean{submits++;return true}
- internal fun xResultDestination(q:String)=XSearchEvidence.destination(if(submits==0) emptyList() else listOf(XSearchEvidence.Node("com.twitter.android:id/search_results_header",text="検索結果: 架空")),q)
  internal fun xSearchObservation(q:String)=XResultRecovery.Signal.RESULTS
  fun screenFingerprint()=""
  fun hasRelevantResult(q:String)=true
- fun captureResearchEvidence(q:String,t:Int)=Fake()
+ fun captureResearchEvidence(q:String,t:Int)=Fake().also { captures++ }
  fun xCollect(q:String)=0
  fun xEvidenceLabels(q:String)=emptyList<String>()
  fun id()=when{actions==0 || actions==1 && elapsed<1900->"11111";actions==1->"22222";else->"33333"}
- fun xCollectVerified(q:String):Fake{saved+=XPostRecordEvidence.fromCard("com.twitter.android:id/tweet","架空","https://x.com/demo/status/"+id()+"\n3 likes")!!.status.id;return Fake()}
- fun scrollXResults():Boolean{elapsed=0;return ++actions<=2}
- internal fun xScrollFrame(q:String,w:Int)=XScrollRecovery.Frame(1,listOf(XSearchEvidence.Node("com.twitter.android:id/search_results_header",text="検索結果: 架空")),setOf(id()))
- fun scrollXResults(q:String,w:Int,t:Int)=scrollXResults()
- fun xPageMatches(q:String,w:Int)=w==1 && xResultDestination(q)==XSearchEvidence.Destination.RESULTS
 
  // START_X_RESEARCH
 
  fun verify() {
      startXResearch()
+     if (imageOnly) {
+         check(captures == 2 && saved == listOf("11111")) { "Image transition captures=$captures saved=$saved" }
+         return
+     }
      check(saved == listOf("11111", "22222", "33333")) { "Delivered to verified storage: $saved" }
      check(submits == 1 && actions == 3) // Last scroll returns false.
  }
 }
 
-fun main() = ChromeAssistService().verify()
+fun main() {
+    ChromeAssistService().verify()
+    ChromeAssistService(imageOnly = true).verify()
+}

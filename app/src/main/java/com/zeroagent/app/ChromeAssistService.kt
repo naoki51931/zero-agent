@@ -593,7 +593,8 @@ class ChromeAssistService : AccessibilityService() {
                             pause = { delay(it) })
                         log.record("scroll", "page=$page; outcome=$outcome")
                         if (outcome == XScrollRecovery.Outcome.CANCELLED) break
-                        if (outcome != XScrollRecovery.Outcome.READY) {
+                        if (outcome != XScrollRecovery.Outcome.READY &&
+                            outcome != XScrollRecovery.Outcome.UNCOMPARABLE) {
                             incomplete = true
                             log.record("research_stopped", "scroll=$outcome; page=$page")
                             message?.text = "スクロール後の結果を確認できず停止（画面 $page/5）。ログ: " + log.location()

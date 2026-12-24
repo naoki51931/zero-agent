@@ -3,7 +3,7 @@ package com.zeroagent.app
 /** One page boundary. Observations never capture, persist, submit or scroll again. */
 internal object XScrollRecovery {
     data class Frame(val window: Int, val nodes: List<XSearchEvidence.Node>, val ids: Set<String>)
-    enum class Outcome { READY, UNAVAILABLE, CHANGED_SURFACE, CANCELLED, NO_PROGRESS }
+    enum class Outcome { READY, UNCOMPARABLE, UNAVAILABLE, CHANGED_SURFACE, CANCELLED, NO_PROGRESS }
 
     suspend fun advance(
         query: String, window: Int, active: () -> Boolean,
@@ -17,6 +17,7 @@ internal object XScrollRecovery {
         val before = verified() ?: return Outcome.CHANGED_SURFACE
         if (!active()) return Outcome.CANCELLED
         if (!scroll()) return Outcome.UNAVAILABLE
+        var sawVerifiedCard = false
         repeat(3) { attempt ->
             if (!active()) return Outcome.CANCELLED
             pause(if (attempt == 0) 1600L else XResultRecovery.INTERVAL_MS)
@@ -24,8 +25,10 @@ internal object XScrollRecovery {
             val after = verified() ?: return Outcome.CHANGED_SURFACE
             if (!active()) return Outcome.CANCELLED
             // No verified baseline on image-only surfaces: preserve the existing capture path.
-            if (before.ids.isEmpty() || after.ids.any { it !in before.ids }) return Outcome.READY
+            if (before.ids.isEmpty()) return Outcome.UNCOMPARABLE
+            if (after.ids.isNotEmpty()) sawVerifiedCard = true
+            if (after.ids.any { it !in before.ids }) return Outcome.READY
         }
-        return Outcome.NO_PROGRESS
+        return if (sawVerifiedCard) Outcome.NO_PROGRESS else Outcome.UNCOMPARABLE
     }
 }
