@@ -38,7 +38,7 @@ internal class AuditLogger(private val journal: Journal, private val clock: () -
         RECORDED, DUPLICATE, CONFLICT, STALE, ORDER, STOPPED, BUSY,
         FULL, CLOCK, FAILED, UNKNOWN, CORRUPT, EXCEPTION
     }
-    enum class Isolation { NONE, CONFIRMED, UNCONFIRMED }
+    enum class Isolation { NONE, PENDING, CONFIRMED, UNCONFIRMED }
     class Gap(val status: Status, val missing: Event, val isolation: Isolation)
 
     private var job = 0
@@ -50,14 +50,19 @@ internal class AuditLogger(private val journal: Journal, private val clock: () -
     private var current: Ticket? = null
     private var action = Action.CLICK
     private val stages = mutableMapOf<Stage, Event>()
-    private var writing = false
+    class Unresolved(val dispatch: Row, val accepted: Boolean, val unknown: Boolean, val stop: Event?)
+    private var pending: Unresolved? = null
+    private var writing: Event? = null
+
+    @Synchronized fun unresolved(): Unresolved? = pending
+    @Synchronized fun inFlight(): Event? = writing
     private var gap: Gap? = null
 
     @Synchronized fun gap(): Gap? = gap
 
     // A stopped generation cannot continue. An unresolved dispatch cannot be rotated away.
     @Synchronized fun begin(scope: Scope, kind: Action): Ticket? {
-        if (writing || gap != null) return null
+        if (writing != null || gap != null || pending != null) return null
         if (current == null) {
             if (scope != Scope.JOB) return null
         } else if (Stage.STOP in stages) {
@@ -73,16 +78,21 @@ internal class AuditLogger(private val journal: Journal, private val clock: () -
     }
 
     // Event identity = current ticket + stage. Duplicate never calls clock or storage.
-    @Synchronized fun record(ticket: Ticket, event: Event): Status {
-        if (writing) return Status.BUSY
-        if (ticket !== current) return Status.STALE
-        gap?.let { return it.status }
-        stages[event.stage]?.let { return if (it == event) Status.DUPLICATE else Status.CONFLICT }
-        if (Stage.STOP in stages) return Status.STOPPED
-        if (!ordered(event)) return Status.ORDER
-        writing = true
-        try {
+    // BUSY does not enqueue anything, including STOP. The owner must handle cancellation separately.
+    fun record(ticket: Ticket, event: Event): Status {
+        synchronized(this) {
+            gap?.let { return it.status }
+            if (writing != null) return Status.BUSY
+            if (ticket !== current) return Status.STALE
+            stages[event.stage]?.let { return if (it == event) Status.DUPLICATE else Status.CONFLICT }
+            if (Stage.STOP in stages) return Status.STOPPED
+            if (!ordered(event)) return Status.ORDER
             if (sequence >= LIMIT) return block(Status.FULL, event)
+            writing = event
+        }
+
+        // Exclusive reservation freezes the counters and ticket across both callbacks.
+        try {
             val now = try { clock() } catch (_: Exception) { return block(Status.CLOCK, event) }
             if (now < 0 || now < tick) return block(Status.CLOCK, event)
             val observed = event.evidence == Evidence.OBSERVATION || event.evidence == Evidence.INDEPENDENT
@@ -91,20 +101,28 @@ internal class AuditLogger(private val journal: Journal, private val clock: () -
             val write = try { journal.append(row) } catch (_: Exception) {
                 return block(Status.EXCEPTION, event, true)
             }
-            when (write) {
-                Write.FAILED -> return block(Status.FAILED, event)
-                Write.UNKNOWN -> return block(Status.UNKNOWN, event, true)
-                Write.CORRUPT -> return block(Status.CORRUPT, event, true)
-                Write.APPENDED -> {
+            return when (write) {
+                Write.FAILED -> block(Status.FAILED, event)
+                Write.UNKNOWN -> block(Status.UNKNOWN, event, true)
+                Write.CORRUPT -> block(Status.CORRUPT, event, true)
+                Write.APPENDED -> synchronized(this) {
                     sequence++
                     tick = now
                     if (observed) observation = id
                     stages[event.stage] = event
-                    return Status.RECORDED
+                    val dispatch = if (event == Event.SENT) row else pending?.dispatch
+                    pending = when (event) {
+                        Event.VERIFIED, Event.FAILED, Event.REJECTED -> null
+                        else -> dispatch?.let {
+                            Unresolved(it, stages[Stage.RECEIPT] == Event.ACCEPTED,
+                                stages[Stage.RESULT] == Event.UNKNOWN, stages[Stage.STOP])
+                        }
+                    }
+                    Status.RECORDED
                 }
             }
         } finally {
-            writing = false
+            synchronized(this) { writing = null }
         }
     }
 
@@ -119,11 +137,15 @@ internal class AuditLogger(private val journal: Journal, private val clock: () -
     }
 
     private fun block(status: Status, event: Event, isolate: Boolean = false): Status {
-        val isolation = if (!isolate) Isolation.NONE else {
-            val ok = try { journal.quarantine() } catch (_: Exception) { false }
-            if (ok) Isolation.CONFIRMED else Isolation.UNCONFIRMED
+        synchronized(this) {
+            gap = Gap(status, event, if (isolate) Isolation.PENDING else Isolation.NONE)
         }
-        gap = Gap(status, event, isolation)
+        if (isolate) {
+            val ok = try { journal.quarantine() } catch (_: Exception) { false }
+            synchronized(this) {
+                gap = Gap(status, event, if (ok) Isolation.CONFIRMED else Isolation.UNCONFIRMED)
+            }
+        }
         return status
     }
 }

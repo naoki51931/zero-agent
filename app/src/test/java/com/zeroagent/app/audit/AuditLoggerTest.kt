@@ -76,8 +76,8 @@ class AuditLoggerTest {
         assertEquals(listOf(0,0), memory.rows.map { it.observation })
     }
 
-    @Test fun overflowPreservesUnknownAndStop() {
-        append(OBSERVED, ALLOWED, SENT, UNKNOWN, INTERRUPTED)
+    @Test fun overflowAfterVerified() {
+        append(OBSERVED, ALLOWED, SENT, ACCEPTED, VERIFIED)
         repeat(251) {
             val t = logger.begin(Scope.JOB, Action.SUBMIT)!!
             assertEquals(Status.RECORDED, logger.record(t, CANCELLED))
@@ -86,8 +86,8 @@ class AuditLoggerTest {
         repeat(344) { assertEquals(Status.FULL, logger.record(overflow, CANCELLED)) }
         assertNull(logger.begin(Scope.JOB, Action.SUBMIT))
         assertEquals(256, memory.rows.size)
-        assertEquals(UNKNOWN, memory.rows[3].event)
-        assertEquals(INTERRUPTED, memory.rows[4].event)
+        assertEquals(ACCEPTED, memory.rows[3].event)
+        assertEquals(VERIFIED, memory.rows[4].event)
         assertEquals(CANCELLED, logger.gap()!!.missing)
         assertEquals(Status.FULL, logger.gap()!!.status)
     }
@@ -157,21 +157,135 @@ class AuditLoggerTest {
             val store = Memory()
             val log = AuditLogger(store) { 0L }
             val t = log.begin(Scope.JOB, Action.FILL)!!
-            val inside = CountDownLatch(1)
-            val started = CountDownLatch(1)
-            store.hook = {
+            held({ wait -> store.hook = { assertFalse(Thread.holdsLock(log)); wait() } }, { log.record(t, first) }, Status.RECORDED) {
+                assertEquals(first, log.inFlight())
+                assertNull(log.gap())
+                assertNull(log.begin(Scope.JOB, Action.FILL))
                 assertEquals(Status.BUSY, log.record(t, second))
-                inside.countDown()
-                check(started.await(5, SECONDS))
             }
-            val a = FutureTask { log.record(t, first) }
-            val b = FutureTask { started.countDown(); log.record(t, second) }
-            Thread(a).start()
-            assertTrue(inside.await(5, SECONDS))
-            Thread(b).start()
-            assertEquals(Status.RECORDED, a.get(5, SECONDS))
-            assertEquals(expected, b.get(5, SECONDS))
+            assertNull(log.inFlight())
+            store.hook = { assertEquals(Status.BUSY, log.record(t, second)) }
+            assertEquals(expected, log.record(t, second))
             assertEquals(if (expected == Status.RECORDED) 2 else 1, store.rows.size)
         }
+    }
+
+    private fun held(install: (() -> Unit) -> Unit, write: () -> Status, result: Status, checkState: () -> Unit) {
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        install {
+            inside.countDown()
+            check(release.await(10, SECONDS))
+        }
+        val worker = FutureTask { write() }
+        Thread(worker).start()
+        try {
+            assertTrue(inside.await(5, SECONDS))
+            val reader = FutureTask { checkState() }
+            Thread(reader).start()
+            reader.get(5, SECONDS)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(result, worker.get(5, SECONDS))
+    }
+
+    @Test fun quarantineVisibleBeforeReturn() {
+        append(OBSERVED, ALLOWED, SENT)
+        memory.write = Write.UNKNOWN
+        held({ wait -> memory.quarantineResult = {
+            assertFalse(Thread.holdsLock(logger))
+            wait()
+            false
+        } }, { logger.record(ticket, ACCEPTED) }, Status.UNKNOWN) {
+            val gap = logger.gap()!!
+            assertEquals(Isolation.PENDING, gap.isolation)
+            assertEquals(Status.UNKNOWN, gap.status)
+            assertEquals(ACCEPTED, gap.missing)
+            assertFalse(logger.unresolved()!!.accepted)
+            assertNull(logger.begin(Scope.JOB, Action.FILL))
+            repeat(20) { assertEquals(Status.UNKNOWN, logger.record(ticket, INTERRUPTED)) }
+        }
+        assertEquals(Isolation.UNCONFIRMED, logger.gap()!!.isolation)
+        assertEquals(Status.UNKNOWN, logger.record(ticket, INTERRUPTED))
+        assertEquals(1, memory.isolates)
+        assertEquals(4, memory.rows.size)
+    }
+
+    @Test fun unresolvedMatrix() {
+        for (suffix in listOf(emptyList(), listOf(ACCEPTED), listOf(UNKNOWN),
+            listOf(UNKNOWN, INTERRUPTED), listOf(INTERRUPTED), listOf(ACCEPTED, INTERRUPTED),
+            listOf(ACCEPTED, UNKNOWN, CANCELLED))) {
+            for (scope in Scope.entries) {
+                val store = Memory()
+                val log = AuditLogger(store) { 0L }
+                val t = log.begin(Scope.JOB, Action.SUBMIT)!!
+                val events = listOf(OBSERVED, ALLOWED, SENT) + suffix
+                events.forEach { assertEquals(Status.RECORDED, log.record(t, it)) }
+                assertNull(log.begin(scope, Action.SUBMIT))
+                val pending = log.unresolved()!!
+                assertSame(store.rows[2], pending.dispatch)
+                assertEquals(ACCEPTED in suffix, pending.accepted)
+                assertEquals(UNKNOWN in suffix, pending.unknown)
+                val stop = suffix.find { it.stage == Stage.STOP }
+                assertEquals(stop, pending.stop)
+                assertEquals(if (stop == null) Status.RECORDED else Status.DUPLICATE,
+                    log.record(t, stop ?: INTERRUPTED))
+                assertEquals(stop ?: INTERRUPTED, log.unresolved()!!.stop)
+                assertNull(log.begin(scope, Action.CLICK))
+                assertEquals(events + if (stop == null) listOf(INTERRUPTED) else emptyList(),
+                    store.rows.map { it.event })
+            }
+        }
+    }
+
+    @Test fun confirmedTransitions() {
+        for (end in listOf(VERIFIED, FAILED, REJECTED, DENIED, CANCELLED)) {
+            for (scope in Scope.entries) {
+                val log = AuditLogger(Memory()) { 0L }
+                val t = log.begin(Scope.JOB, Action.FILL)!!
+                val prefix = when (end) {
+                    CANCELLED -> emptyList()
+                    DENIED -> listOf(OBSERVED)
+                    REJECTED -> listOf(OBSERVED, ALLOWED, SENT)
+                    else -> listOf(OBSERVED, ALLOWED, SENT, ACCEPTED)
+                }
+                (prefix + end).forEach { assertEquals(Status.RECORDED, log.record(t, it)) }
+                assertNull(log.unresolved())
+                val allowed = end != CANCELLED || scope != Scope.OPERATION
+                assertEquals(allowed, log.begin(scope, Action.FILL) != null)
+                if (allowed) assertEquals(Status.STALE, log.record(t, INTERRUPTED))
+            }
+        }
+    }
+
+    @Test fun unresolvedAtCapacity() {
+        repeat(251) {
+            val current = if (it == 0) ticket else logger.begin(Scope.JOB, Action.FILL)!!
+            assertEquals(Status.RECORDED, logger.record(current, CANCELLED))
+        }
+        val last = logger.begin(Scope.JOB, Action.SUBMIT)!!
+        val tail = listOf(OBSERVED, ALLOWED, SENT, UNKNOWN, INTERRUPTED)
+        tail.forEach { assertEquals(Status.RECORDED, logger.record(last, it)) }
+        Scope.entries.forEach { assertNull(logger.begin(it, Action.SUBMIT)) }
+        assertEquals(Status.DUPLICATE, logger.record(last, INTERRUPTED))
+        assertEquals(256, memory.rows.size)
+        assertEquals(tail, memory.rows.takeLast(5).map { it.event })
+        val state = logger.unresolved()!!
+        assertSame(memory.rows[253], state.dispatch)
+        assertTrue(state.unknown)
+        assertEquals(INTERRUPTED, state.stop)
+    }
+
+    @Test fun fixedPayloadsOnly() {
+        val types = setOf(Row::class.java, Gap::class.java, Unresolved::class.java,
+            AuditLogger.Ticket::class.java, Event::class.java)
+        for (type in types) {
+            type.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.forEach {
+                assertTrue(it.type.isPrimitive || it.type.isEnum || it.type == Row::class.java)
+            }
+        }
+        assertTrue(AuditLogger::class.java.declaredMethods.filter { it.name == "record" || it.name == "begin" }
+            .flatMap { it.parameterTypes.toList() }.all { it.isEnum || it == Ticket::class.java })
     }
 }
