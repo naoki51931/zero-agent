@@ -25,6 +25,10 @@ import org.json.JSONObject
 
 /** Human-reviewed SeaArt handoff; imported images stay in private app storage. */
 class CharacterDraftActivity : Activity() {
+    private companion object {
+        val selection = DraftSelection()
+    }
+    private var newDraftDialog: android.app.AlertDialog? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var body: LinearLayout
     private lateinit var store: CharacterDraftStore
@@ -53,7 +57,11 @@ class CharacterDraftActivity : Activity() {
             }
         }
     }
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        scope.cancel()
+        newDraftDialog?.dismiss()
+        super.onDestroy()
+    }
     private fun label(value: String, size: Float = 15f) = TextView(this).apply {
         text = value; textSize = size; setTextColor(Color.BLACK); setPadding(8, 12, 8, 12)
     }
@@ -140,21 +148,34 @@ class CharacterDraftActivity : Activity() {
                 render()
             }
         })
-        body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）") {
-            val settings = LocalSettings(this)
-            if (settings.get("apiKey").isBlank() || settings.get("model").isBlank()) {
-                notify("OpenRouter APIキーとモデルを設定してください")
-                return@button
+        val createDraft = selection.callback(
+            scope,
+            ready = {
+                val settings = LocalSettings(this)
+                val configured = settings.get("apiKey").isNotBlank() && settings.get("model").isNotBlank()
+                if (!configured) notify("OpenRouter APIキーとモデルを設定してください")
+                configured
+            },
+            confirmNew = { start ->
+                if (newDraftDialog?.isShowing != true) {
+                    newDraftDialog = android.app.AlertDialog.Builder(this)
+                        .setMessage("前回の結果が不明でも料金が発生している場合があります。別の生成案を新たにOpenRouterに依頼しますか？")
+                        .setNegativeButton("キャンセル", null)
+                        .setPositiveButton("新規作成（有料）") { _, _ -> start() }
+                        .show()
+                }
             }
-            scope.launch {
-                try {
-                    val observations = ResearchEvidenceStore(this@CharacterDraftActivity).use { it.imageLikes() }
-                    val draft = CharacterDraftPlanner.select(settings, observations)
-                    store.add(draft)
-                    render()
-                } catch (e: Exception) { notify("キャラ選択失敗: " + e.message.orEmpty().take(130)) }
-            }
-        })
+        ) {
+            try {
+                val observations = ResearchEvidenceStore(this).use { it.imageLikes() }
+                val draft = CharacterDraftPlanner.select(LocalSettings(this), observations)
+                store.add(draft)
+                render()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) { notify("キャラ選択失敗: " + e.message.orEmpty().take(130)) }
+        }
+        body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）", createDraft))
         val rows = store.list()
         body.addView(label("保存済み生成案: " + rows.length() + " 件", 18f))
         for (i in rows.length() - 1 downTo 0) {
