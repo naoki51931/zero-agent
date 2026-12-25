@@ -59,3 +59,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
 
 - E08 の局所回帰は Kotlin CLI で bash scripts/e08/check.sh。汎用fillの観測と更新後の欄を比較し、ID欠落・重複・対象変更時に位置や同名欄で代替しない。通常のGradle試験と区別する。
+
+- #270 の固定比較は両コミットがある環境で bash scripts/e08/check.sh main と bash scripts/e08/check.sh draft を実行。出力順は元の欄への偽入力数／別オブジェクトへの偽入力数／非失敗記録数。比較の終了コード0は既知の誤入力を含む再現結果の一致を示す。引数なしは現行コードの従来46件を検査する。

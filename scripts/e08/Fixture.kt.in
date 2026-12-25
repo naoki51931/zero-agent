@@ -9,6 +9,12 @@ private class AccessibilityNodeInfo(var text: String = "", var viewIdResourceNam
         const val ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE = "value"
         const val ACTION_SET_TEXT = 1
     }
+    // Model window/source equality independently of the logical destination.
+    var source = Any()
+    var destination: () -> AccessibilityNodeInfo = { this }
+    override fun equals(other: Any?) = other is AccessibilityNodeInfo &&
+        windowId == other.windowId && source === other.source
+    override fun hashCode() = 31 * windowId + source.hashCode()
     var packageName = "com.android.chrome"
     var windowId = 1
     var contentDescription: String? = null
@@ -28,7 +34,7 @@ private class AccessibilityNodeInfo(var text: String = "", var viewIdResourceNam
     val writes = mutableListOf<String>()
     fun performAction(kind: Int, args: Bundle): Boolean {
         check(kind == ACTION_SET_TEXT)
-        writes += args.value
+        destination().writes += args.value
         return true
     }
 }
@@ -91,7 +97,7 @@ private class Fixture {
     }
     var calls = 0
 }
-fun main() {
+fun main(args: Array<String>) {
     val failures = mutableListOf<String>()
     for (auto in listOf(false, true)) {
         fun test(name: String, ok: Boolean = false, records: Int = if (ok) 1 else 0,
@@ -129,6 +135,78 @@ fun main() {
         test("stop-refresh") { stop() }
         test("stop-result", true, 0, setup = { duringResult = { stop() } })
     }
+    if (args.isNotEmpty()) {
+        println("original 46 mismatches=${failures.size}")
+        compatibility(args.single() == "main")
+        check(failures.size == if (args.single() == "main") 33 else 0)
+        return
+    }
     check(failures.isEmpty()) { failures.joinToString("\n") }
     println("E08 OK")
+}
+
+// Characterization of two frozen versions. A reproduced wrong write is not a safety pass.
+private fun compatibility(base: Boolean) {
+    for (auto in listOf(false, true)) {
+        fun probe(name: String, before: String, after: String,
+                  setup: Fixture.() -> Unit = {}, change: Fixture.() -> Unit = {}) {
+            val f = Fixture().apply(setup)
+            f.run(auto, change)
+            // Count by reference here: distinct() would hide equal replacement handles.
+            val others = f.root.children.filter { it !== f.field }.flatMap { it.writes }
+            val actual = "${f.field.writes.size}/${others.size}/${f.successes}"
+            println("${if (auto) "auto" else "manual"} $name $actual")
+            check(actual == if (base) before else after)
+        }
+        val written = "1/0/1"
+        val blocked = "0/0/0"
+        val wrong = "0/1/1"
+        fun Fixture.nativeX() {
+            root.children.remove(url)
+            root.packageName = "com.twitter.android"
+            field.packageName = root.packageName
+        }
+        fun Fixture.swap(sameSource: Boolean, sameField: Boolean = false) {
+            val replacement = AccessibilityNodeInfo(field.text, field.viewIdResourceName)
+            replacement.packageName = field.packageName
+            if (sameSource) replacement.source = field.source
+            check(replacement !== field && (replacement == field) == sameSource)
+            root.children[0] = replacement
+            // Simulate provider routing an old handle to a new logical field on ID reuse.
+            if (sameSource && !sameField) field.destination = { replacement }
+        }
+        probe("native-X", written, blocked, setup = { nativeX() })
+        probe("browser-no-url", written, blocked, setup = { root.children.remove(url) })
+        probe("no-id", written, blocked, setup = { field.viewIdResourceName = null })
+        probe("neither", written, blocked, setup = { nativeX(); field.viewIdResourceName = null })
+        probe("same-name", written, written, setup = {
+            root.children += AccessibilityNodeInfo(field.text, "fixture:id/other")
+        })
+        probe("same-name-no-id", written, blocked, setup = {
+            field.viewIdResourceName = null
+            root.children += AccessibilityNodeInfo(field.text)
+        })
+        for (size in listOf(400, 499, 500, 501, 800)) {
+            probe("tree-$size", written, if (size <= 500) written else blocked, setup = {
+                repeat(size - 3) { root.children += AccessibilityNodeInfo().apply { isEditable = false } }
+            })
+        }
+        probe("new-handle-same-field", written, written) { swap(true, sameField = true) }
+        probe("different-source", written, blocked) { swap(false) }
+        probe("reuse", wrong, wrong) { swap(true) }
+        probe("reuse-native-X", wrong, blocked, setup = { nativeX() }) { swap(true) }
+        probe("reuse-no-id", wrong, blocked, setup = { field.viewIdResourceName = null }) { swap(true) }
+        probe("reuse-new-title", wrong, wrong, setup = {
+            root.children += AccessibilityNodeInfo("Page A")
+            duringModel = { root.children.last().text = "Page B"; swap(true) }
+        })
+        probe("reuse-new-url", wrong, blocked) { url.text += "/b"; swap(true) }
+        probe("reuse-new-hint", wrong, blocked) { swap(true); root.children.first().hintText = "City" }
+        probe("foreground", written, blocked, setup = {
+            duringModel = { root.packageName = "org.mozilla.firefox" }
+        })
+        probe("stop-before-approval", if (auto) blocked else written, blocked, setup = {
+            duringModel = { stop() }
+        })
+    }
 }
