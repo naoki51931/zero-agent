@@ -52,10 +52,14 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         try {
             if (root.packageName?.toString() != "com.android.chrome") return
             val nodes = mutableListOf<AccessibilityNodeInfo>()
-            fun walk(node: AccessibilityNodeInfo, depth: Int) {
-                if (depth > 40 || nodes.size >= 2500) return
+            val parents = mutableListOf<Int>()
+            var complete = true
+            fun walk(node: AccessibilityNodeInfo, depth: Int, parent: Int = -1) {
+                if (depth > 40 || nodes.size >= 2500) { complete = false; return }
+                val index = nodes.size
+                parents.add(parent)
                 nodes.add(node)
-                for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
+                for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1, index) } ?: run { complete = false }
             }
             walk(root, 0)
             if (nodes.none { label(it).contains("SeaArt", true) || label(it).contains("seaart.ai", true) }) { trace("SeaArt marker missing state=$state nodes=${nodes.size}"); return }
@@ -148,6 +152,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             val editorConfirmed = topModel && editorControls
             val onCreatePage = urlConfirmed || editorConfirmed
             val onModelDetailPage = nodes.any { label(it).contains("/models/detail/", true) }
+            if (onModelDetailPage && state in SeaArtLora.guarded && settings.get("seaartPendingLora").isNotBlank()) return
             if (onModelDetailPage && state in setOf("awaiting_model_menu", "awaiting_model_choice",
                     "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor")) {
                 trace("model detail page detected; returning to creation editor without selecting model")
@@ -327,6 +332,61 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 ) to images
             }
 
+            val lora = settings.get("seaartPendingLora")
+            fun currentRun() = SeaArtLora.active(since, System.currentTimeMillis(),
+                settings.get("seaartPendingState") == state &&
+                settings.get("seaartPendingSince") == since.toString() &&
+                settings.get("seaartPendingLora") == lora &&
+                service.rootInActiveWindow == root)
+            if (state in SeaArtLora.guarded && lora.isNotBlank()) {
+                if (!currentRun()) return
+                val key = "$since/$state"
+                val attempt = if (settings.get("seaartLoraPhase") == key)
+                    (settings.get("seaartLoraAttempts").toIntOrNull() ?: 0) + 1 else 1
+                fun stopLora() {
+                    if (!currentRun()) return
+                    settings.put("seaartLastError", "指定LoRAの選択状態を確認できないため生成を停止しました")
+                    next("lora_unverified")
+                }
+                val snapshot = if (!complete || onModelDetailPage) emptyList() else nodes.mapIndexed { i, n ->
+                    val bounds = Rect()
+                    n.getBoundsInScreen(bounds)
+                    SeaArtLora.Node(
+                        parents[i], if (n.isEditable && n.viewIdResourceName != "com.android.chrome:id/url_bar")
+                            n.contentDescription?.toString().orEmpty() else label(n),
+                        usable = n.isVisibleToUser && n.isEnabled && !n.isPassword &&
+                            n.windowId == root.windowId && !bounds.isEmpty &&
+                            bounds.intersects(0, 0, service.resources.displayMetrics.widthPixels, screenHeight),
+                        button = n.isClickable && n.className?.toString() == "android.widget.Button",
+                        editable = n.isEditable, selected = n.isSelected || n.isChecked,
+                        web = n.className?.toString() == "android.webkit.WebView",
+                        address = n.viewIdResourceName == "com.android.chrome:id/url_bar",
+                        focused = n.isFocused
+                    )
+                }
+                when (val step = SeaArtLora.decide(state, lora, snapshot, attempt, currentRun())) {
+                    SeaArtLora.Step.Stop -> { stopLora(); return }
+                    SeaArtLora.Step.Wait -> {
+                        settings.put("seaartLoraPhase", key)
+                        settings.put("seaartLoraAttempts", attempt.toString())
+                        return
+                    }
+                    is SeaArtLora.Step.Click -> {
+                        if (!currentRun()) return
+                        val accepted = nodes[step.index].performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        if (currentRun()) {
+                            if (accepted) next(step.acceptedState) else stopLora()
+                        }
+                        return
+                    }
+                    SeaArtLora.Step.Verified -> {
+                        if (!currentRun()) return
+                        if (state == SeaArtLora.VERIFY) { next(SeaArtLora.EDITOR); return }
+                    }
+                    SeaArtLora.Step.Skip -> return
+                }
+            }
+
             when (state) {
                 "awaiting_create" -> {
                     if (onCreatePage) {
@@ -398,37 +458,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     trace("waiting for manual model selection in creation editor")
                     return
                 }
-                "awaiting_lora_menu" -> {
-                    val lora = settings.get("seaartPendingLora")
-                    if (lora.isBlank()) {
-                        trace("LoRA not requested; continue to prompt")
-                        next("awaiting_editor")
-                    } else {
-                        val control = nodes.firstOrNull { it.isVisibleToUser &&
-                            Regex("(?i).*(lora|ローラ).*").matches(label(it)) && !it.isEditable }
-                        if (click(control)) {
-                            trace("opened LoRA selector")
-                            next("awaiting_lora_choice")
-                        } else trace("LoRA selector not found")
-                    }
-                }
-                "awaiting_lora_choice" -> {
-                    val lora = settings.get("seaartPendingLora")
-                    if (lora.isBlank()) { next("awaiting_editor"); return }
-                    val option = nodes.firstOrNull { it.isVisibleToUser &&
-                        label(it).contains(lora, true) && !it.isEditable }
-                    if (click(option)) {
-                        trace("selected LoRA option: ${lora.take(60)}")
-                        next("awaiting_editor")
-                    } else {
-                        val search = nodes.firstOrNull { it.isEditable && it.isVisibleToUser &&
-                            Regex("(?i).*(search lora|loraを検索|LoRA検索).*").matches(label(it)) }
-                        if (search != null) {
-                            type(search, lora)
-                            trace("searched LoRA: ${lora.take(60)}")
-                        } else trace("LoRA option/search not found")
-                    }
-                }
+                SeaArtLora.MENU, SeaArtLora.CHOICE, SeaArtLora.VERIFY -> next(SeaArtLora.EDITOR)
                 "awaiting_editor" -> {
                     val prompt = settings.get("seaartPendingPrompt")
                     if (prompt.length !in 20..3500) { next("invalid_prompt"); return }
@@ -697,6 +727,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         settings.put("seaartLastError", "生成前の結果一覧を識別できません。誤保存防止のため自動生成を保留します")
                         return
                     }
+                    if (lora.isNotBlank() && !currentRun()) return
                     val submitBounds = pairedBounds ?: generate?.let(::generateBounds) ?: return
                     // Persist intent before dispatch: an interruption must not retry the submission.
                     val accepted = irreversibleStep.run(
