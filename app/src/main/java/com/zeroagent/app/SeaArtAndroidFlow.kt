@@ -327,6 +327,19 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 ) to images
             }
 
+            fun observedPromptField(): AccessibilityNodeInfo? {
+                val candidates = nodes.filter { node ->
+                    if (!node.isVisibleToUser || !node.isEditable || node.isPassword) return@filter false
+                    val rect = Rect().also(node::getBoundsInScreen)
+                    rect.top >= 120 && rect.height() >= 30 && rect.width() >= 120
+                }
+                val metadata = candidates.map { node ->
+                    listOfNotNull(node.hintText?.toString(), node.contentDescription?.toString(),
+                        node.viewIdResourceName).joinToString(" ")
+                }
+                return SeaArtPromptEvidence.uniqueComposer(metadata)?.let(candidates::get)
+            }
+
             when (state) {
                 "awaiting_create" -> {
                     if (onCreatePage) {
@@ -432,18 +445,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 "awaiting_editor" -> {
                     val prompt = settings.get("seaartPendingPrompt")
                     if (prompt.length !in 20..3500) { next("invalid_prompt"); return }
-                    fun isPromptField(node: AccessibilityNodeInfo): Boolean {
-                        if (!node.isVisibleToUser || node.isPassword) return false
-                        val rect = Rect()
-                        node.getBoundsInScreen(rect)
-                        if (rect.top < 120 || rect.height() < 30 || rect.width() < 120) return false
-                        val description = label(node)
-                        if (Regex("(?i).*(search|検索|url|アドレス|address|lora|model|モデル).*").matches(description)) return false
-                        return node.isEditable
-                    }
-                    // On SeaArt mobile, the compact bottom prompt bar is not
-                    // editable until it is tapped once to open the composer.
-                    val candidates = nodes.filter(::isPromptField)
+                    // Compact bottom bar must be opened before editing.
+                    val promptNode = observedPromptField()
                     val width = service.resources.displayMetrics.widthPixels
                     val composerBar = nodes.filter { node ->
                         if (!node.isVisibleToUser || node.isEditable) return@filter false
@@ -463,7 +466,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         (if (rect.height() >= 30) 0 else 100000000) +
                             rect.width() * rect.height()
                     }
-                    val focused = candidates.any { it.isFocused }
+                    val focused = promptNode != null
                     val lastTap = settings.get("seaartComposerTapAt").toLongOrNull() ?: 0L
                     if (!focused && composerBar != null &&
                         System.currentTimeMillis() - lastTap > 1800L) {
@@ -515,29 +518,12 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             return
                         }
                     }
-                    val promptNode = candidates.maxByOrNull { node ->
-                        val rect = Rect()
-                        node.getBoundsInScreen(rect)
-                        val value = node.text?.toString().orEmpty()
-                        (if (rect.centerY() > screenHeight * 0.52f) 100000 else 0) +
-                            (if (label(node).contains("prompt", true) ||
-                                label(node).contains("プロンプト") ||
-                                label(node).contains("何を創造")) 100000 else 0) +
-                            (if (value.isNotBlank()) 10000 else 0) + rect.width()
-                    }
-                    fun matchesPrompt(value: String): Boolean {
-                        val normalized = value.trim()
-                        return normalized == prompt.trim() ||
-                            (prompt.length >= 80 && normalized.length >= 60 &&
-                                normalized.startsWith(prompt.take(60)) &&
-                                (normalized.length >= prompt.length || normalized.endsWith("…")))
-                    }
                     if (promptNode == null) {
                         trace("prompt field missing; visible editable candidates=0")
                         return
                     }
                     val current = promptNode.text?.toString().orEmpty()
-                    if (matchesPrompt(current)) {
+                    if (SeaArtPromptEvidence.matches(prompt, current)) {
                         trace("prompt already visible in composer; proceed")
                         next("awaiting_generate")
                         return
@@ -560,17 +546,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 }
                 "awaiting_prompt_confirmation" -> {
                     val prompt = settings.get("seaartPendingPrompt")
-                    val verified = nodes.any { node ->
-                        if (!node.isEditable || !node.isVisibleToUser || node.isPassword) false
-                        else {
-                            val value = node.text?.toString()?.trim().orEmpty()
-                            value == prompt.trim() ||
-                                (prompt.length >= 80 && value.length >= 60 &&
-                                    value.startsWith(prompt.take(60)) &&
-                                    (value.length >= prompt.length || value.endsWith("…")))
-                        }
-                    }
-                    if (verified && prompt.isNotBlank()) {
+                    val field = observedPromptField()
+                    if (SeaArtPromptEvidence.matches(prompt, field?.text?.toString())) {
                         trace("prompt confirmed in composer")
                         next("awaiting_generate")
                     } else {
@@ -691,6 +668,12 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         return
                     }
                     if (!onCreatePage || generationBusy) return
+                    val promptField = observedPromptField()
+                    if (!SeaArtPromptEvidence.matches(settings.get("seaartPendingPrompt"), promptField?.text?.toString())) {
+                        trace("prompt not verified immediately before generation; returning to editor")
+                        next("awaiting_editor")
+                        return
+                    }
                     val observed = observedResultGrid()
                     val baseline = SeaArtGenerationEvidence.baseline(observed?.first)
                     if (observed == null || baseline == null) {
