@@ -1,0 +1,52 @@
+package com.zeroagent.app
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class E03DisplayTest {
+    private class Display(val settings: JSONObject) {
+        val body = mutableListOf<String>()
+        fun LocalSettings(context: Display) = context
+        fun get(key: String, fallback: String = "") = settings.optString(key, fallback)
+        fun MutableList<String>.addView(value: String) { add(value) }
+        fun label(value: String, size: Float = 15f) = value
+
+        fun render(row: JSONObject) {
+// RENDER
+        }
+    }
+
+    private fun verify(saved: Int, state: String, complete: Boolean = false, legacy: Boolean = false) {
+        val status = if (saved == 0) "awaiting_image" else "ready_for_post_review"
+        val row = JSONObject().put("id", "A").put("title", "合成").put("status", status)
+        if (saved > 0) row.put("image_path", "synthetic-$saved")
+        if (!legacy) for (i in 1..saved) row.append("image_paths", "synthetic-$i")
+        val prefs = if (legacy) JSONObject() else JSONObject()
+            .put("seaartPendingId", "A")
+            .put("seaartPendingState", state)
+            .put("seaartRepeatTotal", if (state == "awaiting_generate") "2" else "1")
+            .put("seaartRepeatCompleted", (saved / 4).toString())
+            .put("seaartImagesInRound", (saved % 4).toString())
+            .put("seaartPostCopyUris", (1..saved).joinToString("|") { "content://synthetic/$it" })
+        if (complete) prefs.put("seaartXHandoffReady", "A")
+        val display = Display(prefs)
+        display.render(row)
+        val labels = display.body
+        println("saved=$saved state=$state internal=$status labels=$labels")
+        assertEquals("合成 / $status", labels.single { it.startsWith("合成 / ") })
+        // Review availability is legitimate even for a single image.
+        assertEquals(saved > 0, labels.any { "次工程の投稿レビュー待ち" in it })
+        assertEquals(labels.toString(), complete, labels.any { "完了" in it })
+        assertEquals(complete, labels.any { "画像生成・保存が完了しました" in it })
+    }
+
+    @Test fun zero() = verify(0, "awaiting_download")
+    @Test fun one() = verify(1, "awaiting_download")
+    @Test fun three() = verify(3, "awaiting_download")
+    @Test fun four() = verify(4, "x_post_review_pending", complete = true)
+    @Test fun unknown() = verify(1, "download_result_unknown")
+    @Test fun legacySinglePath() = verify(1, "", legacy = true)
+    @Test fun betweenSets() = verify(4, "awaiting_generate")
+    @Test fun generationUnknown() = verify(0, "generation_result_unknown")
+}
