@@ -1,0 +1,212 @@
+private class EditText { var text = "" }
+private class Bundle {
+    var value = ""
+    fun putCharSequence(k: String, v: String) { value = v }
+}
+private class AccessibilityNodeInfo(var text: String = "", var viewIdResourceName: String? = null) {
+    companion object {
+        fun obtain(node: AccessibilityNodeInfo) = node
+        const val ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE = "value"
+        const val ACTION_SET_TEXT = 1
+    }
+    // Model window/source equality independently of the logical destination.
+    var source = Any()
+    var destination: () -> AccessibilityNodeInfo = { this }
+    override fun equals(other: Any?) = other is AccessibilityNodeInfo &&
+        windowId == other.windowId && source === other.source
+    override fun hashCode() = 31 * windowId + source.hashCode()
+    var packageName = "com.android.chrome"
+    var windowId = 1
+    var contentDescription: String? = null
+    var hintText: String? = null
+    var isEditable = true
+    var isEnabled = true
+    var isVisibleToUser = true
+    var isPassword = false
+    val isClickable = false
+    val children = mutableListOf<AccessibilityNodeInfo>()
+    val childCount get() = children.size
+    fun getChild(i: Int) = children.getOrNull(i)
+    fun getBoundsInScreen(r: android.graphics.Rect) {}
+    fun recycle() {}
+    var refreshHook = {}
+    fun refresh(): Boolean { refreshHook(); return true }
+    val writes = mutableListOf<String>()
+    fun performAction(kind: Int, args: Bundle): Boolean {
+        check(kind == ACTION_SET_TEXT)
+        destination().writes += args.value
+        return true
+    }
+}
+private class LocalSettings(owner: Any) { fun get(k: String) = "fixture" }
+private class JSONObject { fun put(k: String, v: Any) = this }
+private class JSONArray { fun put(o: JSONObject) {} }
+private class BrowserAction(val value: String) {
+    val type = "fill"
+    val selector = "[data-za-id=\"0\"]"
+    val explanation = "fixture"
+}
+private class Fixture {
+    val field = AccessibilityNodeInfo("Search", "fixture:id/query")
+    val url = AccessibilityNodeInfo("https://example.invalid/a", "fixture:id/url_bar")
+    val root = AccessibilityNodeInfo().apply { children.addAll(listOf(field, url)) }
+    val rootInActiveWindow = root
+    val scope = this
+    val resources = this
+    val displayMetrics = this
+    val heightPixels = 100
+    val BrowserAgent = this
+    val message = this
+    var text = ""
+    val approve = this
+    var isEnabled = false
+    var pending = false
+    var value = "fiction"
+    var duringModel = {}
+    var duringResult = {}
+    var successes = 0
+    fun launch(block: () -> Unit) = block()
+    fun delay(ms: Int) {}
+    fun verifyGoal(a: String,b: String,c: String,d: String) = false
+    fun suggest(a: String,b: String,c: String,d: String): BrowserAction {
+        duringModel()
+        return BrowserAction(value)
+    }
+    fun learnedHints(g: String) = ""
+    fun demonstrationHints(g: String) = ""
+    fun experienceHints(g: String) = ""
+    fun screenFingerprint() = "page"
+    fun screenChanged(before: String?): Boolean { duringResult(); return true }
+    fun learnClick(g: String,l: String,c: Boolean): Unit = error("click")
+    fun clickNodeOrTap(n: AccessibilityNodeInfo,i: Int): Boolean = error("tap")
+    fun rememberOutcome(g: String,l: String,t: String,o: String) {
+        if (o != "failed") successes++
+    }
+    // SERVICE
+    fun stop() { runToken++; autoRunning = false; proposedIndex = null; proposedAction = null }
+    fun run(auto: Boolean, change: Fixture.() -> Unit) {
+        autoRunning = auto
+        stepsRemaining = 1
+        if (auto) field.refreshHook = { if (++calls == 2) change() }
+        analyze(auto)
+        if (!auto) {
+            field.refreshHook = { change() }
+            clickApproved()
+            clickApproved()
+        }
+    }
+    var calls = 0
+}
+fun main(args: Array<String>) {
+    val failures = mutableListOf<String>()
+    for (auto in listOf(false, true)) {
+        fun test(name: String, ok: Boolean = false, records: Int = if (ok) 1 else 0,
+                 setup: Fixture.() -> Unit = {}, change: Fixture.() -> Unit = {}) {
+            val f = Fixture().apply(setup)
+            f.run(auto, change)
+            val writes = (f.root.children + f.field).distinct().flatMap { it.writes }
+            if (writes != (if (ok) listOf(f.value) else emptyList()) || f.successes != records)
+                failures += "$auto/$name writes=${writes.size} records=${f.successes}"
+        }
+        test("300", true, setup = { value = "z".repeat(300) })
+        test("301", setup = { value = "z".repeat(301) })
+        test("label") { field.text = "City" }
+        test("id") { field.viewIdResourceName = "fixture:id/other" }
+        test("protected") { field.contentDescription = "購入" }
+        test("password") { field.isPassword = true }
+        test("disabled") { field.isEnabled = false }
+        test("readonly") { field.isEditable = false }
+        test("hidden") { field.isVisibleToUser = false }
+        test("window") { root.windowId++ }
+        test("app") { root.packageName = "org.mozilla.firefox" }
+        test("page") { url.text += "/next" }
+        test("unknown") { url.text = "" }
+        test("missing") { field.viewIdResourceName = null }
+        test("duplicate") { root.children += AccessibilityNodeInfo(field.text, field.viewIdResourceName) }
+        test("replacement") { root.children[0] = AccessibilityNodeInfo(field.text, field.viewIdResourceName) }
+        test("hint") { field.hintText = "password" }
+        test("same label unique id", true, setup = { root.children += AccessibilityNodeInfo(field.text, "fixture:id/second") })
+        test("duplicate at observation", setup = {
+            root.children += AccessibilityNodeInfo(field.text, field.viewIdResourceName)
+            duringModel = { root.children.removeAt(2) }
+        })
+        test("model", setup = { duringModel = { field.text = "City" } })
+        test("stop", setup = { duringModel = { stop() } })
+        test("stop-refresh") { stop() }
+        test("stop-result", true, 0, setup = { duringResult = { stop() } })
+    }
+    if (args.isNotEmpty()) {
+        println("original 46 mismatches=${failures.size}")
+        compatibility(args.single() == "main")
+        check(failures.size == if (args.single() == "main") 33 else 0)
+        return
+    }
+    check(failures.isEmpty()) { failures.joinToString("\n") }
+    println("E08 OK")
+}
+
+// Characterization of two frozen versions. A reproduced wrong write is not a safety pass.
+private fun compatibility(base: Boolean) {
+    for (auto in listOf(false, true)) {
+        fun probe(name: String, before: String, after: String,
+                  setup: Fixture.() -> Unit = {}, change: Fixture.() -> Unit = {}) {
+            val f = Fixture().apply(setup)
+            f.run(auto, change)
+            // Count by reference here: distinct() would hide equal replacement handles.
+            val others = f.root.children.filter { it !== f.field }.flatMap { it.writes }
+            val actual = "${f.field.writes.size}/${others.size}/${f.successes}"
+            println("${if (auto) "auto" else "manual"} $name $actual")
+            check(actual == if (base) before else after)
+        }
+        val written = "1/0/1"
+        val blocked = "0/0/0"
+        val wrong = "0/1/1"
+        fun Fixture.nativeX() {
+            root.children.remove(url)
+            root.packageName = "com.twitter.android"
+            field.packageName = root.packageName
+        }
+        fun Fixture.swap(sameSource: Boolean, sameField: Boolean = false) {
+            val replacement = AccessibilityNodeInfo(field.text, field.viewIdResourceName)
+            replacement.packageName = field.packageName
+            if (sameSource) replacement.source = field.source
+            check(replacement !== field && (replacement == field) == sameSource)
+            root.children[0] = replacement
+            // Simulate provider routing an old handle to a new logical field on ID reuse.
+            if (sameSource && !sameField) field.destination = { replacement }
+        }
+        probe("native-X", written, blocked, setup = { nativeX() })
+        probe("browser-no-url", written, blocked, setup = { root.children.remove(url) })
+        probe("no-id", written, blocked, setup = { field.viewIdResourceName = null })
+        probe("neither", written, blocked, setup = { nativeX(); field.viewIdResourceName = null })
+        probe("same-name", written, written, setup = {
+            root.children += AccessibilityNodeInfo(field.text, "fixture:id/other")
+        })
+        probe("same-name-no-id", written, blocked, setup = {
+            field.viewIdResourceName = null
+            root.children += AccessibilityNodeInfo(field.text)
+        })
+        for (size in listOf(400, 499, 500, 501, 800)) {
+            probe("tree-$size", written, if (size <= 500) written else blocked, setup = {
+                repeat(size - 3) { root.children += AccessibilityNodeInfo().apply { isEditable = false } }
+            })
+        }
+        probe("new-handle-same-field", written, written) { swap(true, sameField = true) }
+        probe("different-source", written, blocked) { swap(false) }
+        probe("reuse", wrong, wrong) { swap(true) }
+        probe("reuse-native-X", wrong, blocked, setup = { nativeX() }) { swap(true) }
+        probe("reuse-no-id", wrong, blocked, setup = { field.viewIdResourceName = null }) { swap(true) }
+        probe("reuse-new-title", wrong, wrong, setup = {
+            root.children += AccessibilityNodeInfo("Page A")
+            duringModel = { root.children.last().text = "Page B"; swap(true) }
+        })
+        probe("reuse-new-url", wrong, blocked) { url.text += "/b"; swap(true) }
+        probe("reuse-new-hint", wrong, blocked) { swap(true); root.children.first().hintText = "City" }
+        probe("foreground", written, blocked, setup = {
+            duringModel = { root.packageName = "org.mozilla.firefox" }
+        })
+        probe("stop-before-approval", if (auto) blocked else written, blocked, setup = {
+            duringModel = { stop() }
+        })
+    }
+}

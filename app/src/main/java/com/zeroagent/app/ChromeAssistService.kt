@@ -72,6 +72,11 @@ class ChromeAssistService : AccessibilityService() {
     private var nodes = emptyList<AccessibilityNodeInfo>()
     private var nodeLabels = emptyList<String>()
     private var candidateBounds = emptyList<android.graphics.Rect>()
+    private data class FillTarget(
+        val pkg: String, val window: Int, val page: String, val id: String,
+        val text: String?, val description: String?, val hint: String?, val token: Int
+    )
+    private var proposedFill: FillTarget? = null
     private var proposedIndex: Int? = null
     private var proposedAction: BrowserAction? = null
     private var objectiveInput: EditText? = null
@@ -711,7 +716,7 @@ class ChromeAssistService : AccessibilityService() {
             autoRunning = false; runToken++; stepsRemaining = 0; recentActions.clear()
             xResearchActive = false; xResearchToken++
             runCatching { activeXLog?.record("research_stopped", "stopped_by_user") }
-            proposedIndex = null; proposedAction = null; approve?.isEnabled = false
+            proposedFill = null; proposedIndex = null; proposedAction = null; approve?.isEnabled = false
             message?.text = "停止しました。診断ログ: " + (activeXLog?.location() ?: "未作成")
             showXResearchPanel?.invoke()
         } }
@@ -947,6 +952,7 @@ class ChromeAssistService : AccessibilityService() {
                 panel?.visibility = android.view.View.GONE
                 proposedIndex = null
                 proposedAction = null
+                proposedFill = null
                 approve?.isEnabled = false
                 autoRunning = false
                 runToken++
@@ -954,8 +960,42 @@ class ChromeAssistService : AccessibilityService() {
         }
     }
 
+    private fun fillTarget(node: AccessibilityNodeInfo, root: AccessibilityNodeInfo, page: String?, token: Int): FillTarget? {
+        if (!node.isEditable || !node.isEnabled || !node.isVisibleToUser || node.isPassword ||
+            page.isNullOrBlank() || page.length >= 500) return null
+        val pkg = root.packageName?.toString() ?: return null
+        if (!isSupportedScreen(pkg) || node.packageName?.toString() != pkg ||
+            root.windowId < 0 || node.windowId != root.windowId) return null
+        val id = node.viewIdResourceName?.takeIf { it.isNotBlank() } ?: return null
+        val text = node.text?.toString()
+        val description = node.contentDescription?.toString()
+        val hint = node.hintText?.toString()
+        val name = listOfNotNull(text, description).joinToString(" ")
+        if (name.isBlank() || protectedWords.containsMatchIn(name) ||
+            protectedWords.containsMatchIn(hint.orEmpty())) return null
+        return FillTarget(pkg, root.windowId, page, id, text, description, hint, token)
+    }
+
+    // Never select a replacement by label, position or resource ID.
+    private fun matchesFill(node: AccessibilityNodeInfo, expected: FillTarget?): Boolean {
+        if (expected == null || expected.token != runToken) return false
+        val root = rootInActiveWindow ?: return false
+        try {
+            var count = 0
+            var matched = false
+            val page = visibleBrowserUrl(root) { current ->
+                if (current.viewIdResourceName == expected.id) {
+                    count++
+                    matched = current == node && fillTarget(current, root, expected.page, runToken) == expected
+                }
+            }
+            return count == 1 && matched && fillTarget(node, root, page, runToken) == expected
+        } finally { root.recycle() }
+    }
+
     private fun analyze(automatic: Boolean = false, token: Int = runToken) {
         if (pending) return
+        proposedFill = null
         proposedAction = null
         proposedIndex = null
         approve?.isEnabled = false
@@ -993,6 +1033,12 @@ class ChromeAssistService : AccessibilityService() {
             return label
         }
         visit(root, 0)
+        val ids = mutableSetOf<String>()
+        val duplicates = mutableSetOf<String>()
+        val fillPage = if (found.any { it.isEditable }) visibleBrowserUrl(root) { current ->
+            current.viewIdResourceName?.let { if (!ids.add(it)) duplicates.add(it) }
+        } else null
+        val fills = found.map { fillTarget(it, root, fillPage, token)?.takeUnless { target -> target.id in duplicates } }
         root.recycle()
         nodes = found
         nodeLabels = labels
@@ -1042,6 +1088,17 @@ class ChromeAssistService : AccessibilityService() {
                     return@launch
                 }
                 if (action.type in listOf("click", "fill") && index != null && index in nodes.indices && (if (action.type == "fill") nodes[index].isEditable && action.value.length <= 300 else nodes[index].isClickable) && nodes[index].refresh() && nodes[index].isVisibleToUser) {
+                    if (action.type == "fill") {
+                        val target = fills.getOrNull(index)
+                        if (!matchesFill(nodes[index], target)) {
+                            if (token == runToken) {
+                                message?.text = "入力欄を確認できません。再解析してください"
+                                if (automatic) autoRunning = false
+                            }
+                            return@launch
+                        }
+                        proposedFill = target
+                    }
                     proposedAction = action
                     proposedIndex = index
                     message?.text = "AI提案: ${action.explanation}\n操作: ${action.type} / 対象: ${nodeLabels.getOrNull(index)}\n入力: ${if (action.type == "fill") action.value else "なし"}"
@@ -1059,10 +1116,11 @@ class ChromeAssistService : AccessibilityService() {
                             val before = screenFingerprint()
                             val succeeded = clickApproved(true)
                             val changed = succeeded && screenChanged(before)
+                            if (action.type == "fill" && (!autoRunning || token != runToken)) return@launch
                             if (action.type == "click") learnClick(goal, learningLabel, changed && succeeded)
                             rememberOutcome(goal, learningLabel, action.type, when { !succeeded -> "failed"; changed -> "screen_changed"; else -> "no_change" })
                             stepsRemaining--
-                            val canContinue = stepsRemaining > 0 &&
+                            val canContinue = stepsRemaining > 0 && (action.type != "fill" || succeeded) &&
                                 autoRunning && token == runToken &&
                                 (changed || recoveryAttempts < maxRecoveryAttempts)
                             if (canContinue) {
@@ -1097,6 +1155,7 @@ class ChromeAssistService : AccessibilityService() {
 
     private fun scrollChrome(forward: Boolean = true) {
         proposedIndex = null
+        proposedFill = null
         approve?.isEnabled = false
         val root = rootInActiveWindow
         if (!isSupportedScreen(root?.packageName?.toString())) {
@@ -1216,26 +1275,46 @@ class ChromeAssistService : AccessibilityService() {
     private fun visibleBrowserUrl(): String? {
         val root = rootInActiveWindow ?: return null
         if (!isSupportedScreen(root.packageName?.toString())) { root.recycle(); return null }
+        return try { visibleBrowserUrl(root) } finally { root.recycle() }
+    }
+
+    private fun visibleBrowserUrl(
+        root: AccessibilityNodeInfo,
+        inspect: ((AccessibilityNodeInfo) -> Unit)? = null
+    ): String? {
+        val strict = inspect != null
+        var remaining = 500
+        var uncertain = false
         var url: String? = null
         fun walk(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 16 || url != null) return
+            if ((!strict && url != null) || uncertain) return
+            if (depth > (if (strict) 22 else 16) || (strict && --remaining < 0)) {
+                uncertain = strict
+                return
+            }
+            inspect?.invoke(node)
             if (node.isVisibleToUser && !node.isPassword) {
                 val value = node.text?.toString()?.trim().orEmpty()
                 val id = node.viewIdResourceName.orEmpty()
                 if ((id.contains("url_bar") || id.contains("location_bar")) &&
                     (value.startsWith("https://") || value.startsWith("http://") ||
                      Regex("^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/.*)?$").matches(value))) {
+                    if (url != null) uncertain = true
                     url = value.take(500)
                 }
             }
             for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
+                val child = node.getChild(i)
+                if (child == null) {
+                    uncertain = strict
+                    continue
+                }
                 walk(child, depth + 1)
                 child.recycle()
             }
         }
         walk(root, 0)
-        root.recycle()
+        if (strict && uncertain) return null
         return url
     }
 
@@ -1292,6 +1371,8 @@ class ChromeAssistService : AccessibilityService() {
     private fun clickApproved(automatic: Boolean = false): Boolean {
         val index = proposedIndex ?: return false
         val action = proposedAction ?: return false
+        val fill = proposedFill
+        proposedFill = null
         proposedIndex = null
         proposedAction = null
         approve?.isEnabled = false
@@ -1303,7 +1384,8 @@ class ChromeAssistService : AccessibilityService() {
         val name = listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).joinToString(" ")
         if (isSupportedScreen(root?.packageName?.toString()) && node.refresh() &&
             node.isVisibleToUser && (if (action.type == "fill") node.isEditable else !candidateBounds[index].isEmpty) && !node.isPassword &&
-            !protectedWords.containsMatchIn(name)) {
+            !protectedWords.containsMatchIn(name) &&
+            (action.type != "fill" || matchesFill(node, fill))) {
             val success = if (action.type == "fill" && action.value.length <= 300) {
                 val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, action.value) }
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
@@ -1312,6 +1394,7 @@ class ChromeAssistService : AccessibilityService() {
             root?.recycle()
             if (success && !automatic) scope.launch {
                 val changed = screenChanged(before)
+                if (action.type == "fill" && fill?.token != runToken) return@launch
                 if (action.type == "click") learnClick(learningGoal, learningLabel, changed)
                 rememberOutcome(learningGoal, learningLabel, action.type, if (changed) "screen_changed" else "no_change")
                 message?.text = if (changed) "画面変化を確認し、操作結果を学習しました" else "画面変化を確認できず、失敗候補として記録しました"
