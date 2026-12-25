@@ -17,6 +17,10 @@
 - [ ] S11：生成ボタン（未調査）
 - [ ] S12：更新日時欠落（未調査）
 - [ ] S13：保存権限（未調査）
+  - S13（高・実装済み）[ドラフト PR #112](https://github.com/naoki51931/zero-agent/pull/112)。main 33a5be5 のコード追跡で、要求後に永続読み書き許可を失うと SeaArtDownloadImporter が permission_needed を返し ChromeAssistService の待機が終了。CharacterDraftActivity は許可の再確認がなく、取消後にも画面復帰で照合を呼んでいた。
+  - SeaArtAndroidFlow で生成・ダウンロード前に許可を確認し、要求時に保存先と処理情報を記録。失効時は保留し、再選択後も手動照合だけを許可。予約済み・別ジョブ・別フォルダ・証拠不足ではコピーしない。
+  - e9ef3cf の Android Build #49266959044 で JVM 模擬（権限分類・再設定・取消・重複拒否）と debug ビルド合格。84ba94f で4枚目を含む復旧停止試験を追加。最終 CI は PR の該当コミットを参照。実機での SAF 失効・再選択・コピーと実サービスは未検証。
+  - SeaArtFolderPersistenceTest（API 35 計装）は架空 URI の永続許可がない状態とテスト専用の暗号化設定を使用。再選択は模擬し、設定の再読込後もコピー予約で重複を防ぐことを検査する。
 - [ ] S14：保存復旧（未調査）
 - [ ] S15：長時間生成（未調査）
 

@@ -891,7 +891,13 @@ class ChromeAssistService : AccessibilityService() {
                         repeat(36) {
                             if (LocalSettings(this@ChromeAssistService).get("seaartPendingState") != "download_requested") return@launch
                             val result = SeaArtDownloadImporter.scan(this@ChromeAssistService)
-                            if (result.status in setOf("imported", "ambiguous", "copy_outcome_unknown", "permission_needed", "copy_failed")) return@launch
+                            if (result.status == "permission_needed") {
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    android.widget.Toast.makeText(this@ChromeAssistService,
+                                        result.detail + "。キャラ案画面で再設定できます", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            if (result.status !in setOf("not_found", "unavailable", "error")) return@launch
                             delay(5000)
                         }
                         val prefs = LocalSettings(this@ChromeAssistService)
