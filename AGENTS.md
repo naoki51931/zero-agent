@@ -57,3 +57,6 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+### U10 X検索確定時の表示回帰
+search_input_or_submission_unconfirmed の最終案内は固定文とし、検索語・例外・ログの場所を混ぜない。XSearchHandoffTest と XResultRecoveryTest で確定前後を分け、停止ボタンによるトークン更新後は旧調査が表示を書き戻さないことも統合時に確認する。
