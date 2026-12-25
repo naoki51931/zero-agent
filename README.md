@@ -101,3 +101,14 @@ gradle :app:assembleDebug
 
 ### D10 設定バックアップの出力準備
 暗号化済みJSONの文字列化とUTF-8変換を保存先を開く前に完了する。JVM模擬4件で準備失敗時の既存バイト保持、正常出力、開けない場合、close失敗を確認。実機・SAFは未確認。保存先を開いた後の保護や同名置換の安全性は保証しない。
+
+## L10 第2段階の独立候補（基準 e7eb819b572b4f5e1f90a8a352cd909d0e6c0e1c）
+
+| 公開入口と呼出元 | 送信契約 | 応答と旧エラー処理 |
+|---|---|---|
+| ZeroAgentApp「企画生成・拡散案を作る」→ OpenRouterClient.createPlan | 目的をそのままユーザー文に組み込む | 成功時は企画・題名・手順を反映してブラウザへ。旧版は例外文を result に代入し lastPlan に保存し得た |
+| 同「回答を送って企画を更新」→ 同じ createPlan | 目的、前案の先頭6000文字、前後空白を除いた回答、既存更新指示 | 成功時は回答下書きも消去。旧版は例外文を案内に表示 |
+
+旧版は専用の同期OkHttpで POST https://openrouter.ai/api/v1/chat/completions。Bearer、X-Title、JSONの model・reasoning.effort（既定 high）・messages（system/user）を維持。従来は非2xxで生本文付き例外、成功時は choices[0].message.content を取得。今回の PlanGateway は既存 OkHttpOpenRouterActionTransport に委譲し、1操作1回、20秒、応答全体192000バイトまで。単一候補の空でない文字列を全文受理し、finish_reason は stop または未指定・null に限定。異常・取消・古い応答は反映せず、失敗表示は固定文。料金不明でも再送・モデル変更・料金推定なし。
+
+ModelGatewayへの部分移行。JVM模擬は PlanSubmissionTest。実通信・実機・実保存・後続ブラウザ動作は未検証。

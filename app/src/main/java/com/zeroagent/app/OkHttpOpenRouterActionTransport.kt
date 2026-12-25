@@ -18,10 +18,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 /** Fixed provider endpoint; redirects or automatic transport retries cannot send a second request. */
-internal class OkHttpOpenRouterActionTransport : OpenRouterActionGateway.Transport {
+internal class OkHttpOpenRouterActionTransport(
+    private val planRequest: Boolean = false,
+    interceptor: okhttp3.Interceptor? = null
+) : OpenRouterActionGateway.Transport {
     private class SendOnce { val sent = AtomicBoolean(false) }
 
     private val client = OkHttpClient.Builder()
+        .apply { if (interceptor != null) addInterceptor(interceptor) }
         .callTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .followRedirects(false)
@@ -38,6 +42,7 @@ internal class OkHttpOpenRouterActionTransport : OpenRouterActionGateway.Transpo
             val request = Request.Builder()
                 .url("https://openrouter.ai/api/v1/chat/completions")
                 .header("Authorization", "Bearer " + apiKey)
+                .apply { if (planRequest) header("X-Title", "Zero Agent Android") }
                 .tag(SendOnce::class.java, SendOnce())
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
@@ -61,7 +66,17 @@ internal class OkHttpOpenRouterActionTransport : OpenRouterActionGateway.Transpo
                                 val source = body.source()
                                 val oversized = body.contentLength() > OpenRouterActionGateway.MAX_RESPONSE_BYTES ||
                                     source.request(OpenRouterActionGateway.MAX_RESPONSE_BYTES + 1)
-                                OpenRouterActionGateway.Reply(it.code, if (oversized) "" else source.readUtf8(), oversized)
+                                val text = when {
+                                    oversized -> ""
+                                    !planRequest -> source.readUtf8()
+                                    else -> {
+                                        val bytes = source.readByteArray()
+                                        if (body.contentLength() >= 0 && bytes.size.toLong() != body.contentLength())
+                                            throw ProtocolException("Incomplete plan response")
+                                        Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                                    }
+                                }
+                                OpenRouterActionGateway.Reply(it.code, text, oversized)
                             }
                             if (continuation.isActive) continuation.resume(reply)
                         }

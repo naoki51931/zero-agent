@@ -2,16 +2,15 @@ package com.zeroagent.app.openrouter
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
 data class OpenRouterModel(val id: String, val name: String)
 
-class OpenRouterClient {
+class OpenRouterClient internal constructor(private val plans: PlanGateway) {
+    constructor() : this(PlanGateway())
     private val client = OkHttpClient()
 
     suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
@@ -54,17 +53,6 @@ class OpenRouterClient {
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", "ZERO AGENTで達成したい目的: $objective")))
             .toString()
-        val request = Request.Builder()
-            .url("https://openrouter.ai/api/v1/chat/completions")
-            .header("Authorization", "Bearer ${apiKey.trim()}")
-            .header("Content-Type", "application/json")
-            .header("X-Title", "Zero Agent Android")
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()
-        client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-        }
+        plans.complete(apiKey.trim(), model, body)
     }
 }
