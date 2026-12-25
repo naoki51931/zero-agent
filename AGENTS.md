@@ -57,3 +57,24 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+### T03/T09 第2段階の再現（開発用、CI対象外）
+README末尾の固定3 SHAを M（main）、S（#249）、T（#260）に設定。新規ドラフトのルートで開始し、git fetch origin refs/pull/249/head refs/pull/260/head でオブジェクトを取得、git ls-remote で照合。両 merge-base が M と一致することを確認する。Linux、GNU sed、OpenJDK 21、Kotlin CLI 2.1.20（JVM target 17）。T06_CP に同梱 kotlinx-coroutines-core-jvm、JUnit 4.13.2、hamcrest-core 1.3、org.json 20240303 のローカルjar絶対パスをコロン区切りで export。下記は各試験を個別に実行し、B原版の停止を記録してから続行する。
+
+```bash
+probe=$PWD/scripts/t03/extend.sh
+tmp=$(mktemp -d)
+for side in A B; do
+  git worktree add --detach "$tmp/$side" "$M"
+  git archive "$T" scripts/t06 | tar -xC "$tmp/$side"
+done
+git diff "$M" "$S" -- app/src/main | git -C "$tmp/B" apply -
+(cd "$tmp/A" && bash scripts/t06/run.sh)
+(cd "$tmp/B" && bash scripts/t06/run.sh)
+(cd "$tmp/B" && sed -i '185s/awaiting_download/generation_result_unknown/' scripts/t06/Journey.kt && bash scripts/t06/run.sh)
+git show "$T":scripts/t06/Journey.kt > "$tmp/B/scripts/t06/Journey.kt"
+(cd "$tmp/A" && bash "$probe" A)
+(cd "$tmp/B" && bash "$probe" B)
+```
+
+最後の2本だけは詳細クリックの計数と追加入力を含む別試験。probe.kts は main 関数末尾に挿入する断片。原版と期待値のみの比較に混ぜない。終了後は作成した一時ツリーだけを git worktree remove --force で片付ける。
