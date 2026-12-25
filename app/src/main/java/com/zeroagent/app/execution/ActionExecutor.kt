@@ -37,24 +37,51 @@ internal data class FakeTarget(
 internal class Permit
 internal class Reservation
 internal enum class State { READY, RESERVED, PENDING, NOT_SENT, ACCEPTED, UNKNOWN }
-internal enum class Interrupt { STOP, CANCEL, CHANGE, TIMEOUT, PORT_FAILURE }
-internal data class Receipt(val action: Action, val state: State, val interruption: Interrupt?)
+internal enum class Interrupt { STOP, CANCEL, CHANGE, TIMEOUT, CLOCK, PORT_FAILURE }
+internal data class Receipt(
+    val action: Action, val state: State, val interruption: Interrupt?,
+    val stopped: Boolean = false, val cancelled: Boolean = false
+)
 internal enum class Reply { NOT_SENT, ACCEPTED, UNKNOWN }
 internal interface ActionExecutor {
     fun reserve(action: Action, permit: Permit): Reservation?
     fun dispatch(key: Reservation): Receipt
 }
 
-internal class FakePort(private val failAfterEntry: Boolean = false) {
-    var sent: Action? = null
+// The synthetic queue can refuse admission before any handoff. A bare
+// NOT_SENT claim, a missing acknowledgement or a throw cannot prove that.
+internal enum class Admission { REJECT_BEFORE_ENQUEUE, ENQUEUE, UNOBSERVED }
+
+internal class PortReceipt(
+    val source: FakePort, val request: Action, val issuedAt: Long,
+    val reply: Reply, val admission: Admission
+)
+
+internal class FakePort(
+    private val failAfterEntry: Boolean = false,
+    private val reply: Reply = Reply.UNKNOWN,
+    private val slotAvailable: Boolean? = null,
+    private val faultyTimestamp: Long? = null
+) {
+    var enqueued: Action? = null
         private set
     var calls = 0
         private set
+    var issued: PortReceipt? = null
+        private set
 
-    fun submit(action: Action) {
+    fun submit(action: Action, now: Long): PortReceipt {
         calls++
-        sent = action
         if (failAfterEntry) error("synthetic failure")
+        val admission = when {
+            slotAvailable == null -> Admission.UNOBSERVED
+            !slotAvailable || enqueued != null -> Admission.REJECT_BEFORE_ENQUEUE
+            else -> {
+                enqueued = action
+                Admission.ENQUEUE
+            }
+        }
+        return PortReceipt(this, action, faultyTimestamp ?: now, reply, admission).also { issued = it }
     }
 }
 
@@ -72,6 +99,17 @@ internal class ExecutionOwner(
     private var permit: Permit? = null
     private var reservation: Reservation? = null
     private var result = Receipt(intent, State.READY, null)
+
+    private var pending: PortReceipt? = null
+    private var dispatchedAt = 0L
+
+    init {
+        val observation = intent.observation
+        when {
+            now < 0 || observation.at < 0 || now < observation.at -> interrupt(Interrupt.CLOCK)
+            now >= observation.expires -> interrupt(Interrupt.TIMEOUT)
+        }
+    }
 
     private fun valid() = with(intent.observation) {
         intent.job > 0 && intent.generation > 0 && intent.operation > 0 && id > 0 &&
@@ -105,7 +143,8 @@ internal class ExecutionOwner(
             if (!valid()) return interrupt(Interrupt.CHANGE)
             result = result.copy(state = State.PENDING)
             try {
-                port.submit(intent)
+                dispatchedAt = now
+                pending = port.submit(intent, now)
             } catch (_: Exception) {
                 return interrupt(Interrupt.PORT_FAILURE)
             }
@@ -113,19 +152,26 @@ internal class ExecutionOwner(
         result
     }
 
-    fun respond(key: Reservation, reply: Reply): Receipt = synchronized(lock) {
-        if (key === reservation && result.state == State.PENDING) {
-            result = result.copy(state = when (reply) {
-                Reply.ACCEPTED -> State.ACCEPTED
-                Reply.NOT_SENT -> State.NOT_SENT
-                Reply.UNKNOWN -> State.UNKNOWN
-            })
+    // Only the exact object returned by submit can settle this attempt.
+    // Ignore unrelated deliveries. Consume a malformed matching receipt as UNKNOWN.
+    fun respond(ticket: PortReceipt): Receipt = synchronized(lock) {
+        if (result.state != State.PENDING || ticket !== pending) return result
+        pending = null
+        val state = with(ticket) {
+            when {
+                source !== port || request !== intent || issuedAt != dispatchedAt ||
+                    issuedAt > now || now >= intent.observation.expires -> State.UNKNOWN
+                reply == Reply.ACCEPTED && admission == Admission.ENQUEUE -> State.ACCEPTED
+                reply == Reply.NOT_SENT && admission == Admission.REJECT_BEFORE_ENQUEUE -> State.NOT_SENT
+                else -> State.UNKNOWN
+            }
         }
+        result = result.copy(state = state)
         result
     }
 
     fun advance(time: Long): Receipt = synchronized(lock) {
-        require(time >= now)
+        if (time < 0 || time < now) return interrupt(Interrupt.CLOCK)
         now = time
         if (now >= intent.observation.expires) interrupt(Interrupt.TIMEOUT) else result
     }
@@ -140,13 +186,20 @@ internal class ExecutionOwner(
     fun cancel(): Receipt = synchronized(lock) { interrupt(Interrupt.CANCEL) }
 
     private fun interrupt(reason: Interrupt): Receipt {
+        if (reason == Interrupt.STOP || reason == Interrupt.CANCEL) {
+            result = result.copy(
+                stopped = result.stopped || reason == Interrupt.STOP,
+                cancelled = result.cancelled || reason == Interrupt.CANCEL
+            )
+        }
         val state = when (result.state) {
             State.READY, State.RESERVED -> State.NOT_SENT
             State.PENDING -> State.UNKNOWN
             else -> return result
         }
         permit = null
-        result = Receipt(intent, state, reason)
+        pending = null
+        result = result.copy(state = state, interruption = reason)
         return result
     }
 }

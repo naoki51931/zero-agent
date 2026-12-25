@@ -12,8 +12,22 @@ class ActionExecutorTest {
     private val field = FakeTarget(o.window, o.screen, o.node, Kind.FILL, Risk.LOCAL,
         Surface.FRONT, 1, visible = true, enabled = true, focused = true)
 
-    private class Fixture(val action: Action, target: FakeTarget, fail: Boolean = false) {
-        val port = FakePort(fail)
+    private class Fixture(
+        val action: Action, target: FakeTarget, fail: Boolean = false,
+        reply: Reply = Reply.ACCEPTED,
+        admission: Admission = when (reply) {
+            Reply.ACCEPTED -> Admission.ENQUEUE
+            Reply.NOT_SENT -> Admission.REJECT_BEFORE_ENQUEUE
+            Reply.UNKNOWN -> Admission.UNOBSERVED
+        },
+        timestamp: Long? = null
+    ) {
+        val port = FakePort(fail, reply, slotAvailable = when (admission) {
+            Admission.ENQUEUE -> true
+            Admission.REJECT_BEFORE_ENQUEUE -> false
+            Admission.UNOBSERVED -> null
+        }, faultyTimestamp = timestamp)
+        val issued get() = checkNotNull(port.issued)
         val owner = ExecutionOwner(action, target, 10, port)
         val ticket = checkNotNull(owner.authorize(action.risk))
         fun reserve() = checkNotNull(owner.executor.reserve(action, ticket))
@@ -28,13 +42,14 @@ class ActionExecutorTest {
         for (kind in Kind.entries) for (reply in Reply.entries) {
             val a = fill.copy(kind = kind, expected = kind.expected,
                 value = if (kind == Kind.FILL) Sample.ALPHA else null)
-            val f = Fixture(a, field.copy(capability = kind, focused = kind == Kind.FILL))
+            val f = Fixture(a, field.copy(capability = kind, focused = kind == Kind.FILL), reply = reply)
             val key = f.reserve()
             assertEquals(State.PENDING, f.owner.executor.dispatch(key).state)
-            assertSame(a, f.port.sent)
-            val result = f.owner.respond(key, reply)
+            assertSame(a, f.issued.request)
+            assertSame(if (reply == Reply.ACCEPTED) a else null, f.port.enqueued)
+            val result = f.owner.respond(f.issued)
             assertEquals(State.valueOf(reply.name), result.state)
-            assertEquals(result, f.owner.respond(key, Reply.UNKNOWN))
+            assertEquals(result, f.owner.respond(f.issued))
             f.noRetry(key)
             assertEquals(1, f.port.calls)
         }
@@ -73,7 +88,8 @@ class ActionExecutorTest {
         assertEquals(State.RESERVED, f.owner.executor.dispatch(stale).state)
         assertEquals(0, f.port.calls)
         f.owner.executor.dispatch(key)
-        assertEquals(State.PENDING, f.owner.respond(stale, Reply.ACCEPTED).state)
+        other.owner.executor.dispatch(stale)
+        assertEquals(State.PENDING, f.owner.respond(other.issued).state)
         f.noRetry(key)
         assertEquals(1, f.port.calls)
     }
@@ -97,7 +113,8 @@ class ActionExecutorTest {
             val receipt = event(f.owner)
             assertEquals(reason, receipt.interruption)
             assertEquals(if (phase == 2) State.UNKNOWN else State.NOT_SENT, receipt.state)
-            assertEquals(receipt, f.owner.respond(key, Reply.ACCEPTED))
+            if (phase == 2) assertEquals(receipt, f.owner.respond(f.issued))
+            else assertNull(f.port.issued)
             f.noRetry(key)
             assertEquals(if (phase == 2) 1 else 0, f.port.calls)
         }
@@ -116,7 +133,8 @@ class ActionExecutorTest {
             val result = f.owner.advance(20)
             assertEquals(State.UNKNOWN, result.state)
             assertEquals(if (fail) Interrupt.PORT_FAILURE else Interrupt.TIMEOUT, result.interruption)
-            assertEquals(result, f.owner.respond(key, Reply.NOT_SENT))
+            if (fail) assertNull(f.port.issued)
+            else assertEquals(result, f.owner.respond(f.issued))
             f.noRetry(key)
             assertEquals(1, f.port.calls)
         }
@@ -141,6 +159,120 @@ class ActionExecutorTest {
             }
         } finally {
             pool.shutdownNow()
+        }
+    }
+
+    @Test fun invalidInitialClockCannotRecover() {
+        for (time in listOf(-1L, 9L)) {
+            val p = FakePort()
+            val owner = ExecutionOwner(fill, field, time, p)
+            assertNull(owner.authorize())
+            assertEquals(Receipt(fill, State.NOT_SENT, Interrupt.CLOCK), owner.advance(10))
+            assertNull(owner.authorize())
+            assertEquals(0, p.calls)
+        }
+    }
+
+    @Test fun badClockAtEveryBoundary() {
+        for (bad in listOf(-1L, 9L, 10L)) for (phase in 0..2) {
+            val f = Fixture(fill, field)
+            f.owner.advance(11)
+            val key = if (phase == 0) Reservation() else f.reserve()
+            if (phase == 2) f.owner.executor.dispatch(key)
+            val result = f.owner.advance(bad)
+            assertEquals(Interrupt.CLOCK, result.interruption)
+            assertEquals(if (phase == 2) State.UNKNOWN else State.NOT_SENT, result.state)
+            assertEquals(result, f.owner.advance(12))
+            if (phase == 2) assertEquals(result, f.owner.respond(f.issued))
+            f.noRetry(key)
+            assertEquals(if (phase == 2) 1 else 0, f.port.calls)
+        }
+    }
+
+    @Test fun onlyPairedEvidenceSettles() {
+        for (reply in Reply.entries) for (proof in Admission.entries) {
+            val f = Fixture(fill, field, reply = reply, admission = proof)
+            val key = f.reserve()
+            f.owner.advance(12)
+            f.owner.executor.dispatch(key)
+            assertEquals(12L, f.issued.issuedAt)
+            f.owner.advance(19)
+            val result = f.owner.respond(f.issued)
+            val expected = when (reply to proof) {
+                Reply.NOT_SENT to Admission.REJECT_BEFORE_ENQUEUE -> State.NOT_SENT
+                Reply.ACCEPTED to Admission.ENQUEUE -> State.ACCEPTED
+                else -> State.UNKNOWN
+            }
+            assertEquals(expected, result.state)
+            assertEquals(result, f.owner.respond(f.issued))
+            f.noRetry(key)
+            assertEquals(1, f.port.calls)
+        }
+    }
+
+    @Test fun preDispatchForeignAndCopiedReceipts() {
+        val f = Fixture(fill, field)
+        val key = f.reserve()
+        assertNull(f.port.issued)
+        val fake = PortReceipt(f.port, fill, 10, Reply.ACCEPTED, Admission.ENQUEUE)
+        assertEquals(State.RESERVED, f.owner.respond(fake).state)
+        f.owner.executor.dispatch(key)
+        val other = Fixture(fill.copy(operation = 4), field, reply = Reply.NOT_SENT)
+        other.owner.executor.dispatch(other.reserve())
+        val stale = PortReceipt(
+            f.port, fill.copy(operation = 4), 10, Reply.NOT_SENT, Admission.REJECT_BEFORE_ENQUEUE
+        )
+        for (invalid in listOf(fake, other.issued, stale)) {
+            assertEquals(State.PENDING, f.owner.respond(invalid).state)
+        }
+        assertEquals(State.UNKNOWN, f.owner.advance(20).state)
+    }
+
+    @Test fun earlierReceiptFromSamePortAndActionIsNotCurrent() {
+        val port = FakePort(reply = Reply.NOT_SENT, slotAvailable = false)
+        val old = port.submit(fill, 10)
+        val owner = ExecutionOwner(fill, field, 10, port)
+        val key = checkNotNull(owner.executor.reserve(fill, checkNotNull(owner.authorize())))
+        owner.executor.dispatch(key)
+        val current = checkNotNull(port.issued)
+        assertNotSame(old, current)
+        assertEquals(State.PENDING, owner.respond(old).state)
+        assertEquals(State.NOT_SENT, owner.respond(current).state)
+        assertEquals(State.NOT_SENT, owner.respond(old).state)
+    }
+
+    @Test fun invalidIssueTimesAndLateDelivery() {
+        for (reply in listOf(Reply.ACCEPTED, Reply.NOT_SENT)) {
+            for (stamp in listOf(-1L, 10L, 12L, 20L)) {
+                val f = Fixture(fill, field, reply = reply, timestamp = stamp)
+                f.owner.advance(11)
+                f.owner.executor.dispatch(f.reserve())
+                assertEquals(State.UNKNOWN, f.owner.respond(f.issued).state)
+            }
+            val f = Fixture(fill, field, reply = reply)
+            f.owner.executor.dispatch(f.reserve())
+            f.owner.advance(20)
+            assertEquals(Receipt(fill, State.UNKNOWN, Interrupt.TIMEOUT), f.owner.respond(f.issued))
+        }
+    }
+
+    @Test fun acceptanceAndExplicitInterruptInBothOrders() {
+        for (stop in listOf(true, false)) for (first in listOf(true, false)) {
+            val f = Fixture(fill, field)
+            val key = f.reserve()
+            f.owner.executor.dispatch(key)
+            if (first) f.owner.respond(f.issued)
+            val end = if (stop) f.owner.stop() else f.owner.cancel()
+            assertEquals(if (first) State.ACCEPTED else State.UNKNOWN, end.state)
+            assertEquals(stop, end.stopped)
+            assertEquals(!stop, end.cancelled)
+            assertEquals(end, f.owner.respond(f.issued))
+            f.owner.stop()
+            val both = f.owner.cancel()
+            assertTrue(both.stopped && both.cancelled)
+            assertEquals(end.state, both.state)
+            f.noRetry(key)
+            assertEquals(1, f.port.calls)
         }
     }
 }
