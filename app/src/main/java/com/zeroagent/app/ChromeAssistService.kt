@@ -392,6 +392,7 @@ class ChromeAssistService : AccessibilityService() {
         xResearchActive = true
         minimizeForResearch?.invoke()
         val token = ++xResearchToken
+        val handoff = XSearchHandoff()
         scope.launch {
             val memory = EpisodeMemory(this@ChromeAssistService)
             try {
@@ -433,7 +434,7 @@ class ChromeAssistService : AccessibilityService() {
                 delay(500)
                 if (!xResearchActive || token != xResearchToken) break
                 // Refuse to mistake a previous result surface for a new search.
-                if (xResultDestination(query) != XSearchEvidence.Destination.UNCONFIRMED || !xSubmitSearch(query)) {
+                if (!handoff.confirm(xResultDestination(query)) { xSubmitSearch(query) }) {
                     incomplete = true
                     log.record("research_stopped", "search_input_or_submission_unconfirmed")
                     message?.text = "検索欄の入力または検索操作を確認できませんでした"
@@ -586,7 +587,7 @@ class ChromeAssistService : AccessibilityService() {
                 runCatching { log.record("research_finished", "current=" + (token == xResearchToken)) }
                 if (token == xResearchToken) {
                     xResearchActive = false
-                    message?.text = message?.text.toString().take(160) + "\n診断ログ: " + log.location()
+                    message?.text = handoff.finalText(message?.text.toString()) { log.location() }
                     showXResearchPanel?.invoke()
                 }
             }
