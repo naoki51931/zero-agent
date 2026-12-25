@@ -54,13 +54,45 @@ internal class SkillEngine(
     private var baseline = emptySet<String>()
     private var accepted: Candidate? = null
     private var images = emptyList<String>()
-    private var saved = 0
+    private val saves = mutableListOf<Candidate>()
+    private val saved get() = saves.size
+    private var unresolved: Candidate? = null
+    private var stopped = false
     private var post: Card? = null
 
     @Volatile var state = State.READY
         private set
 
+    // State controls planning only. Evidence survives loss of the callback slot.
+    enum class Result { PENDING, UNKNOWN, AWAITING_OUTPUT, OUTPUT_CONFIRMED, NONE }
+    data class Evidence(
+        val stopped: Boolean,
+        val result: Result,
+        val unresolved: Candidate?,
+        val acceptance: Candidate?,
+        val postId: String?,
+        val images: List<String>,
+        val saves: List<Candidate>
+    ) {
+        // Unconfirmed IDs include unattempted saves. Only unresolved identifies
+        // the specific proposal whose dispatch/result cannot be established.
+        val unconfirmedSaves get() = images.drop(saves.size)
+        val awaitingOutput get() = acceptance != null && postId == null && images.isEmpty()
+    }
+
+    @Synchronized fun evidence(): Evidence {
+        val result = when {
+            unresolved != null -> if (pending != null) Result.PENDING else Result.UNKNOWN
+            accepted == null -> Result.NONE
+            post != null || images.isNotEmpty() -> Result.OUTPUT_CONFIRMED
+            stopped || state == State.HOLD || state == State.UNKNOWN -> Result.UNKNOWN
+            else -> Result.AWAITING_OUTPUT
+        }
+        return Evidence(stopped, result, unresolved, accepted, post?.id, images.toList(), saves.toList())
+    }
+
     private fun enter(next: State) {
+        if (next == State.STOPPED || next == State.UNKNOWN) stopped = true
         request = null
         pending = null
         state = next
@@ -84,7 +116,7 @@ internal class SkillEngine(
     @Synchronized fun interrupted(now: Long, foreground: Route?, access: Access) {
         if (!live(now) || state !in setOf(State.PENDING, State.READY, State.AUTH, State.REPLAN)) return
         when {
-            pending != null && (pending?.generic == true || step in setOf(Step.SUBMIT, Step.GENERATE_FOUR, Step.SAVE)) ->
+            unresolved != null ->
                 enter(State.UNKNOWN)
             foreground != route || access != Access.CHALLENGE -> enter(State.HOLD)
             else -> {
@@ -184,6 +216,9 @@ internal class SkillEngine(
         }
         return Candidate(source, generic, target).also {
             issuedAt = now
+            if (generic || step in setOf(Step.SUBMIT, Step.GENERATE_FOUR, Step.SAVE)) {
+                unresolved = it
+            }
             pending = it
             state = State.PENDING
         }
@@ -202,6 +237,11 @@ internal class SkillEngine(
             enter(State.HOLD)
             return
         }
+        // Only a matching save verification may carry a saved image ID.
+        if (savedId != null && (step != Step.SAVE || outcome != Outcome.VERIFIED)) {
+            stop()
+            return
+        }
         when (outcome) {
             Outcome.UNKNOWN_RESULT -> enter(State.UNKNOWN)
             Outcome.FATAL -> stop()
@@ -212,23 +252,34 @@ internal class SkillEngine(
                 else if (allowFallback && attempts > 0 && units > 0) enter(State.REPLAN)
                 else enter(State.HOLD)
             }
-            Outcome.ACCEPTED -> when (step) {
-                Step.SUBMIT -> advance(Step.RESULTS)
-                Step.GENERATE_FOUR -> {
-                    accepted = ticket
-                    advance(Step.OUTPUTS)
+            Outcome.ACCEPTED -> {
+                if (step != Step.SUBMIT && step != Step.GENERATE_FOUR) {
+                    enter(State.HOLD)
+                    return
                 }
-                else -> enter(State.HOLD)
+                accepted = ticket
+                unresolved = null
+                advance(if (step == Step.SUBMIT) Step.RESULTS else Step.OUTPUTS)
             }
-            Outcome.VERIFIED -> when (step) {
-                Step.PREPARE -> advance(Step.GENERATE_FOUR)
-                Step.OPEN -> advance(Step.FILL)
-                Step.FILL -> advance(Step.SUBMIT)
-                Step.TEXT -> if (post?.media == null) enter(State.REFERENCES) else advance(Step.IMAGE)
-                Step.IMAGE -> enter(State.REFERENCES)
-                Step.SAVE -> if (savedId != images[saved]) enter(State.HOLD)
-                    else if (++saved == 4) enter(State.FOUR_SAVED) else advance(Step.SAVE)
-                else -> enter(State.HOLD)
+            Outcome.VERIFIED -> {
+                if (step == Step.SAVE && savedId != images[saved]) {
+                    enter(State.HOLD)
+                    return
+                }
+                if (ticket.generic) unresolved = null
+                when (step) {
+                    Step.PREPARE -> advance(Step.GENERATE_FOUR)
+                    Step.OPEN -> advance(Step.FILL)
+                    Step.FILL -> advance(Step.SUBMIT)
+                    Step.TEXT -> if (post?.media == null) enter(State.REFERENCES) else advance(Step.IMAGE)
+                    Step.IMAGE -> enter(State.REFERENCES)
+                    Step.SAVE -> {
+                        saves.add(ticket)
+                        unresolved = null
+                        if (saved == 4) enter(State.FOUR_SAVED) else advance(Step.SAVE)
+                    }
+                    else -> enter(State.HOLD)
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.zeroagent.app.skill
 
 import com.zeroagent.app.skill.SkillEngine.*
+import com.zeroagent.app.skill.SkillEngine.Result
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -317,5 +318,188 @@ class SkillEngineTest {
         callback.join()
         assertEquals(State.STOPPED, fake.engine.state)
         assertNull(fake.engine.observe(10))
+    }
+
+    private fun Fake.pendingEffect(kind: Int): Candidate = when (kind) {
+        0 -> submit()
+        1 -> generate()
+        2 -> {
+            val g = generate()
+            report(g, Outcome.ACCEPTED)
+            outputs(g, ids)
+            rule("1")
+        }
+        else -> {
+            miss()
+            val f = frame("search")
+            engine.plan(f, t++, Price.ONE_UNIT, llm(f))!!
+        }
+    }
+
+    @Test fun uncertainEffectsAcrossTerminalPaths() {
+        var lost = 0
+        repeat(4) { kind ->
+            repeat(9) { event ->
+                with(Fake(if (kind in 1..2) Route.SEA else Route.X)) {
+                    val c = pendingEffect(kind)
+                    assertEquals(Result.PENDING, engine.evidence().result)
+                    when (event) {
+                        0 -> engine.stop()
+                        1 -> engine.report(c, Outcome.VERIFIED, 0)
+                        2 -> engine.report(c, Outcome.ACCEPTED, 1000)
+                        3 -> engine.nextGeneration()
+                        4 -> report(c, Outcome.FATAL)
+                        5 -> report(c, Outcome.UNCLEAR)
+                        6 -> engine.report(c, Outcome.VERIFIED, t - 1)
+                        7 -> report(c, Outcome.RULE_MISS)
+                        8 -> report(c, Outcome.ACCEPTED, "contradiction")
+                    }
+                    report(c, Outcome.UNKNOWN_RESULT)
+                    val e = engine.evidence()
+                    if (e.result != Result.UNKNOWN || e.unresolved !== c) lost++
+                    assertNull(engine.observe(t))
+                    engine.stop()
+                    assertTrue(engine.evidence().stopped)
+                    assertSame(c, engine.evidence().unresolved)
+                }
+            }
+        }
+        assertEquals(0, lost)
+    }
+
+    @Test fun acceptedWithoutOutputs() {
+        for (route in Route.values()) repeat(4) { event ->
+            with(Fake(route)) {
+                val c = if (route == Route.X) submit() else generate()
+                report(c, Outcome.ACCEPTED)
+                assertEquals(Result.AWAITING_OUTPUT, engine.evidence().result)
+                when (event) {
+                    0 -> engine.stop()
+                    1 -> engine.nextGeneration()
+                    2 -> engine.observe(1000)
+                    3 -> engine.observe(0)
+                }
+                val e = engine.evidence()
+                assertTrue(e.stopped && e.awaitingOutput)
+                assertSame(c, e.acceptance)
+                assertNull(e.unresolved)
+                assertEquals(Result.UNKNOWN, e.result)
+                report(c, Outcome.VERIFIED)
+                assertEquals(e, engine.evidence())
+            }
+        }
+    }
+
+    @Test fun partialAndCompleteSaveHistory() {
+        for (n in 0..4) with(Fake(Route.SEA)) {
+            val g = generate()
+            report(g, Outcome.ACCEPTED)
+            outputs(g, ids)
+            val tickets = ids.take(n).map { id -> rule(id).also { report(it, id = id) } }
+            engine.stop()
+            val e = engine.evidence()
+            assertTrue(e.stopped)
+            assertSame(g, e.acceptance)
+            assertEquals(ids, e.images)
+            assertEquals(tickets, e.saves)
+            assertEquals(ids.drop(n), e.unconfirmedSaves)
+            assertFalse(e.awaitingOutput)
+            assertEquals(Result.OUTPUT_CONFIRMED, e.result)
+            tickets.forEach { report(it, Outcome.UNKNOWN_RESULT) }
+            assertEquals(e, engine.evidence())
+            assertNull(engine.observe(t))
+        }
+    }
+
+    @Test fun conflictingSaveCannotBeRepairedByLateReceipt() {
+        with(Fake(Route.SEA)) {
+            val g = generate()
+            report(g, Outcome.ACCEPTED)
+            outputs(g, ids)
+            val one = rule("1")
+            report(one, id = "1")
+            val two = rule("2")
+            report(two, id = "1")
+            report(two, id = "2")
+            engine.stop()
+            val e = engine.evidence()
+            assertEquals(listOf(one), e.saves)
+            assertEquals(ids, e.images)
+            assertEquals(ids.drop(1), e.unconfirmedSaves)
+            assertSame(two, e.unresolved)
+            assertEquals(Result.UNKNOWN, e.result)
+        }
+    }
+
+    @Test fun foreignAndStaleReceipts() = with(Fake()) {
+        val old = rule("search")
+        report(old)
+        report(rule("query"))
+        val c = rule("submit")
+        val before = engine.evidence()
+        for (foreign in listOf(Fake(job = "other").submit(), Fake().submit(), old,
+            Candidate(c.source, false, c.target))) {
+            report(foreign, Outcome.ACCEPTED)
+            assertEquals(before, engine.evidence())
+        }
+        engine.nextGeneration()
+        report(c, Outcome.ACCEPTED)
+        assertNull(engine.evidence().acceptance)
+        assertSame(c, engine.evidence().unresolved)
+    }
+
+    // Hold the engine monitor until the other worker is ready, then linearize
+    // the selected call reentrantly before releasing the second worker.
+    private fun ordered(engine: SkillEngine, first: () -> Unit, second: () -> Unit) {
+        val ready = CountDownLatch(1)
+        val worker = FutureTask {
+            ready.countDown()
+            second()
+        }
+        synchronized(engine) {
+            Thread(worker).start()
+            ready.await()
+            first()
+        }
+        worker.get()
+    }
+
+    @Test fun stopAndReceiptBothOrders() {
+        for (stopFirst in listOf(true, false)) repeat(4) { kind ->
+            with(Fake(if (kind in 1..2) Route.SEA else Route.X)) {
+                val c = pendingEffect(kind)
+                val receipt = {
+                    when (kind) {
+                        0, 1 -> report(c, Outcome.ACCEPTED)
+                        2 -> report(c, id = "1")
+                        else -> report(c)
+                    }
+                }
+                if (stopFirst) ordered(engine, engine::stop, receipt)
+                else ordered(engine, receipt, engine::stop)
+                val e = engine.evidence()
+                assertTrue(e.stopped)
+                if (stopFirst) {
+                    assertSame(c, e.unresolved)
+                    assertEquals(Result.UNKNOWN, e.result)
+                    assertTrue(e.saves.isEmpty())
+                    assertNotSame(c, e.acceptance)
+                } else {
+                    assertNull(e.unresolved)
+                    when (kind) {
+                        0, 1 -> {
+                            assertSame(c, e.acceptance)
+                            assertTrue(e.awaitingOutput)
+                        }
+                        2 -> assertEquals(listOf(c), e.saves)
+                        else -> assertEquals(Result.NONE, e.result)
+                    }
+                }
+                receipt()
+                engine.nextGeneration()
+                assertNull(engine.observe(t))
+                assertEquals(e, engine.evidence())
+            }
+        }
     }
 }
