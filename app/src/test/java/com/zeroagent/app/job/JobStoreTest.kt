@@ -16,6 +16,8 @@ class JobStoreTest {
         var fault = Fault.NONE
         var capacity = 48
         var fenced = false
+        var beforeCas: (() -> Unit)? = null
+        var writes = 0
         var race: CyclicBarrier? = null
 
         @Synchronized override fun read(): Record? {
@@ -26,7 +28,12 @@ class JobStoreTest {
         override fun compareAndSet(expected: Record, replacement: Record): Write {
             race?.await(5, TimeUnit.SECONDS)
             return synchronized(this) {
-                if (fenced || expected != disk) return Write.CONFLICT
+                writes++
+                val hook = beforeCas
+                beforeCas = null
+                hook?.invoke()
+                if (fenced) return Write.FAILED
+                if (expected != disk) return Write.CONFLICT
                 if (capacity < replacement.size || fault == Fault.BEFORE || fault == Fault.LOST) {
                     if (expected.state?.pending != true) fenced = true
                     return if (fault == Fault.LOST) Write.UNKNOWN else Write.FAILED
@@ -238,5 +245,132 @@ class JobStoreTest {
         slot.fault = Fault.NONE
         assertEquals(REJECTED, sample(1, 100))
         assertEquals(p, state())
+    }
+    @Test fun terminalAndWriterInBothOrders() {
+        for (end in listOf(STOPPED, CANCELLED)) for (first in listOf(true, false)) {
+            for (outcome in Outcome.entries) {
+                slot.disk = Record(1, 4, null)
+                when (outcome) {
+                    Outcome.READY, Outcome.UNCERTAIN -> ready()
+                    Outcome.VERIFIED -> assertEquals(SAVED, open(Finding.ACCEPTED).reconcile(pending()))
+                    else -> pending()
+                }
+                val old = state()
+                fun writer() = when (outcome) {
+                    Outcome.READY -> open().interrupt(old, PAUSED)
+                    Outcome.UNCERTAIN -> open().mark(old)
+                    Outcome.ACCEPTED -> open(Finding.ACCEPTED).reconcile(old)
+                    Outcome.NOT_ACCEPTED -> open(Finding.NOT_ACCEPTED).reconcile(old)
+                    Outcome.VERIFIED -> open(Finding.VERIFIED).reconcile(old)
+                }
+                if (first) {
+                    slot.beforeCas = { assertEquals(SAVED, open().interrupt(old, end)) }
+                    assertEquals(REJECTED, writer())
+                } else {
+                    slot.beforeCas = { assertEquals(SAVED, writer()) }
+                    assertEquals(SAVED, open().interrupt(old, end))
+                }
+                val restored = Fake().apply { disk = slot.disk!!.copy(state = state().copy()) }
+                val reopened = JobStore(restored) { null }
+                val saved = old.copy(phase = end, outcome = if (first) old.outcome else outcome,
+                    version = old.version + if (first) 1 else 2)
+                assertEquals(Read.Snapshot(saved), reopened.read())
+                if (saved.pending) assertEquals(REJECTED, reopened.start(saved, saved.route, saved.risk))
+            }
+        }
+    }
+
+    @Test fun cancelDominatesEvenWithTwoCompetingRequests() {
+        for (first in listOf(STOPPED, CANCELLED)) {
+            slot.disk = Record(1, 4, null)
+            val p = pending()
+            slot.beforeCas = { assertEquals(SAVED, open().interrupt(p, first)) }
+            assertEquals(SAVED, open().interrupt(p, if (first == STOPPED) CANCELLED else STOPPED))
+            val terminal = state()
+            assertEquals(CANCELLED, terminal.phase)
+            val writes = slot.writes
+            assertEquals(SAVED, open().interrupt(p, STOPPED))
+            assertEquals(SAVED, open().interrupt(p, CANCELLED))
+            assertEquals(writes, slot.writes)
+            assertEquals(terminal, state())
+            assertTrue(terminal.pending)
+        }
+    }
+
+    @Test fun newGenerationDuringCasCannotInheritOldIntent() {
+        val old = ready()
+        slot.beforeCas = {
+            assertEquals(SAVED, open().interrupt(old, STOPPED))
+            assertEquals(SAVED, start(state()))
+        }
+        assertEquals(REJECTED, open().interrupt(old, CANCELLED))
+        val fresh = state()
+        assertEquals(REJECTED, open().interrupt(old, STOPPED))
+        assertEquals(REJECTED, open().interrupt(old, CANCELLED))
+        assertEquals(ACTIVE, fresh.phase)
+        assertNotEquals(old.generation, fresh.generation)
+        assertEquals(fresh, state())
+    }
+
+    @Test fun onlyBoundTerminalIntentCanFollowNewerVersion() {
+        val old = ready()
+        assertEquals(SAVED, open().interrupt(old, PAUSED))
+        val paused = state()
+        assertEquals(SAVED, open().interrupt(paused, ACTIVE))
+        assertEquals(REJECTED, open().interrupt(old, PAUSED))
+        for (wrong in listOf(old.copy(job = 2), old.copy(generation = 2), old.copy(request = 3),
+            old.copy(operation = 2), old.copy(route = Route.GENERIC), old.copy(risk = Risk.UNKNOWN),
+            state().copy(version = 4), state().copy(phase = PAUSED))) {
+            assertEquals(REJECTED, open().interrupt(wrong, STOPPED))
+        }
+        assertEquals(SAVED, open().interrupt(state(), PAUSED))
+        assertEquals(REJECTED, open().interrupt(paused, ACTIVE))
+        assertEquals(SAVED, open().interrupt(old, STOPPED))
+        val stopped = state()
+        assertEquals(SAVED, open().interrupt(old, STOPPED))
+        assertEquals(stopped, state())
+    }
+
+    @Test fun noRetryOnFaultEvenAfterKnownConflict() {
+        for (fault in Fault.entries.filter { it != Fault.NONE }) {
+            slot.disk = Record(1, 4, null)
+            val old = ready()
+            val writes = slot.writes
+            slot.beforeCas = {
+                assertEquals(SAVED, open().mark(old))
+                slot.fault = fault
+            }
+            assertEquals(MANUAL, open().interrupt(old, STOPPED))
+            assertEquals(writes + if (fault == Fault.READ) 2 else 3, slot.writes)
+            slot.fault = Fault.NONE
+            assertTrue(state().pending)
+            assertEquals(if (fault == Fault.AFTER || fault == Fault.DISCONNECT) STOPPED else ACTIVE,
+                state().phase)
+        }
+    }
+
+    @Test fun conflictBudgetAndLastPossibleVersion() {
+        fun churn(left: Int) {
+            if (left == 0) return
+            slot.beforeCas = {
+                val s = state()
+                assertEquals(SAVED, open().interrupt(s, if (s.phase == ACTIVE) PAUSED else ACTIVE))
+                churn(left - 1)
+            }
+        }
+        val old = ready()
+        val writes = slot.writes
+        churn(4)
+        assertEquals(MANUAL, open().interrupt(old, STOPPED))
+        assertEquals(writes + 6, slot.writes)
+        assertEquals(PAUSED, state().phase)
+        churn(2)
+        assertEquals(SAVED, open().interrupt(old, STOPPED))
+        assertEquals(STOPPED, state().phase)
+        slot.disk = slot.disk!!.copy(state = old.copy(version = Long.MAX_VALUE - 1))
+        assertEquals(SAVED, open().interrupt(old, STOPPED))
+        assertEquals(Long.MAX_VALUE, state().version)
+        assertEquals(SAVED, open().interrupt(old, STOPPED))
+        assertEquals(MANUAL, open().interrupt(old, CANCELLED))
     }
 }

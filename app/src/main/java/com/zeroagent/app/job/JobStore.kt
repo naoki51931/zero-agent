@@ -70,14 +70,17 @@ internal class JobStore(private val slot: Slot, private val verifier: Verifier) 
         return Read.Snapshot(state)
     }
 
-    private fun save(before: State?, after: State): Change {
-        if (!after.valid()) return Change.MANUAL
-        val result = try {
+    private fun write(before: State?, after: State): Write {
+        if (!after.valid()) return Write.FAILED
+        return try {
             slot.compareAndSet(Record(1, if (before == null) 4 else 48, before), Record(1, 48, after))
         } catch (_: Exception) {
-            return Change.MANUAL
+            Write.UNKNOWN
         }
-        return when (result) {
+    }
+
+    private fun save(before: State?, after: State): Change {
+        return when (write(before, after)) {
             Write.COMMITTED -> Change.SAVED
             Write.CONFLICT -> Change.REJECTED
             Write.UNKNOWN, Write.FAILED -> Change.MANUAL
@@ -106,12 +109,40 @@ internal class JobStore(private val slot: Slot, private val verifier: Verifier) 
             it.copy(outcome = Outcome.UNCERTAIN) else null
     }
 
-    fun interrupt(expected: State, phase: Phase) = update(expected) {
-        when {
-            it.ended || it.phase == phase -> null
-            phase == Phase.ACTIVE && (it.phase != Phase.PAUSED || it.pending) -> null
-            else -> it.copy(phase = phase)
+    fun interrupt(expected: State, phase: Phase): Change {
+        if (phase == Phase.STOPPED || phase == Phase.CANCELLED) return end(expected, phase)
+        return update(expected) {
+            when {
+                it.ended || it.phase == phase -> null
+                phase == Phase.ACTIVE && (it.phase != Phase.PAUSED || it.pending) -> null
+                else -> it.copy(phase = phase)
+            }
         }
+    }
+
+    // SAVED acknowledges only the terminal intent. Cancellation subsumes stop.
+    private fun end(expected: State, phase: Phase): Change {
+        if (!expected.valid()) return Change.REJECTED
+        var previous = expected
+        repeat(3) {
+            val snapshot = read() as? Read.Snapshot ?: return Change.MANUAL
+            val current = snapshot.state ?: return Change.REJECTED
+            if (current.job != expected.job || current.generation != expected.generation ||
+                current.operation != expected.operation || current.request != expected.request ||
+                current.route != expected.route || current.risk != expected.risk ||
+                current.version < previous.version ||
+                (current.version == previous.version && current != previous)
+            ) return Change.REJECTED
+            if (current.phase == phase || current.phase == Phase.CANCELLED) return Change.SAVED
+            if (current.version == Long.MAX_VALUE) return Change.MANUAL
+            val next = current.copy(phase = phase, version = current.version + 1)
+            when (write(current, next)) {
+                Write.COMMITTED -> return Change.SAVED
+                Write.CONFLICT -> previous = current
+                Write.FAILED, Write.UNKNOWN -> return Change.MANUAL
+            }
+        }
+        return Change.MANUAL
     }
 
     fun reconcile(expected: State) = update(expected) { state ->
