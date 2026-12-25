@@ -2,10 +2,6 @@ package com.zeroagent.app
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import android.util.Base64
 import org.json.JSONObject
@@ -13,8 +9,8 @@ import org.json.JSONObject
 data class BrowserAction(val type: String, val selector: String, val value: String, val explanation: String)
 
 object BrowserAgent {
-    private val http = OkHttpClient()
-    private val actionGateway = OpenRouterActionGateway(OkHttpOpenRouterActionTransport())
+    private val transport = OkHttpOpenRouterActionTransport()
+    private val actionGateway = OpenRouterActionGateway(transport)
     private val goalVerifier = OpenRouterGoalVerifier(actionGateway)
 
     suspend fun verifyGoal(apiKey: String, model: String, goal: String, screen: String): Boolean =
@@ -31,15 +27,11 @@ object BrowserAgent {
                 .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", dataUrl)))
             val body = JSONObject().put("model", model)
                 .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
-            val request = Request.Builder().url("https://openrouter.ai/api/v1/chat/completions")
-                .header("Authorization", "Bearer " + apiKey.trim())
-                .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            http.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) error("画像認識HTTP " + response.code + ": " + raw.take(200))
-                JSONObject(raw).getJSONArray("choices").getJSONObject(0)
-                    .getJSONObject("message").optString("content").take(2000)
-            }
+            val reply = transport.send(apiKey.trim(), body.toString())
+            check(reply.code in 200..299 && !reply.oversized)
+            val message = JSONObject(reply.body).getJSONArray("choices").getJSONObject(0)
+                .getJSONObject("message")
+            (message.opt("content") as? String).orEmpty().take(2000)
         }
 
     suspend fun suggest(apiKey: String, model: String, instruction: String, page: String): BrowserAction =

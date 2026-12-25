@@ -83,6 +83,18 @@ private val modalCloseScript = """
 })()
 """.trimIndent()
 
+private fun drawPage(view: WebView): ByteArray? {
+    val w = view.width
+    val h = view.height
+    if (w <= 0 || h <= 0 || w.toLong() * h > 8_000_000L) return null
+    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    return try {
+        view.draw(Canvas(bitmap))
+        val stream = ByteArrayOutputStream()
+        if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) stream.toByteArray() else null
+    } finally { bitmap.recycle() }
+}
+
 /** Embedded WebView: AI proposes one action; user approves before local execution. */
 @Composable
 fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective: String, onClose: () -> Unit) {
@@ -117,14 +129,26 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
     var proposal by remember { mutableStateOf<BrowserAction?>(null) }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var autoCapture by remember { mutableStateOf(true) }
-    var visionEnabled by remember { mutableStateOf(true) }
+    var autoCapture by remember { mutableStateOf(false) }
+    var visionEnabled by remember { mutableStateOf(false) }
     var visionResult by remember { mutableStateOf("") }
     var memoryNotes by remember { mutableStateOf(visualMemory.list()) }
     var memoryQuery by remember { mutableStateOf("") }
     var memoryOpen by remember { mutableStateOf(false) }
     var episodesOpen by remember { mutableStateOf(false) }
     var visionBusy by remember { mutableStateOf(false) }
+    var captureJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var committedUrl by remember { mutableStateOf<String?>(null) }
+    var captureStatus by remember { mutableStateOf("") }
+    fun cancelCapture() {
+        if (captureJob?.isActive == true) captureStatus =
+            WebPageCapture.cancelled(visionBusy)
+        captureJob?.cancel()
+        captureJob = null
+        visionBusy = false
+        visionResult = ""
+    }
+    DisposableEffect(Unit) { onDispose { captureJob?.cancel() } }
     fun captureDir(): File = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "ZeroAgent")
     fun cleanupCaptures() {
         val now = System.currentTimeMillis()
@@ -291,9 +315,20 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            committedUrl = null
+                            cancelCapture()
+                        }
+
+                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                            committedUrl = url
+                        }
+
                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?,
                             error: android.webkit.WebResourceError?) {
                             if (request?.isForMainFrame == true) {
+                                committedUrl = null
+                                cancelCapture()
                                 message = "ページを読み込めません: " + (error?.description ?: "通信エラー")
                             }
                         }
@@ -316,56 +351,65 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                                     autoRun = true
                                 }
                                 if (Uri.parse(pageUrl).host != "accounts.google.com" && pageUrl.startsWith("https://")) lastWebsiteUrl = pageUrl
-                                if (autoCapture && pageUrl.startsWith("https://") && pageUrl != lastCapturedUrl) {
-                                    val host = Uri.parse(pageUrl).host.orEmpty()
-                                    // Never capture authentication, payment or other sensitive pages.
-                                    if (!Regex("(?i)(login|signin|account|checkout|payment|auth)").containsMatchIn(pageUrl) &&
-                                        host !in listOf("accounts.google.com", "login.microsoftonline.com")) {
-                                        lastCapturedUrl = pageUrl
-                                        val pageView = view ?: return
-                                        pageView.postDelayed({
-                                            try {
-                                                val w = pageView.width
-                                                val h = pageView.height
-                                                if (w > 0 && h > 0 && w.toLong() * h <= 8_000_000L) {
-                                                    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                                    try {
-                                                        pageView.draw(Canvas(bitmap))
-                                                        cleanupCaptures()
-                                                        val dir = captureDir()
-                                                        if (!dir.exists()) dir.mkdirs()
-                                                        val name = "page-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".png"
-                                                        val bytes = ByteArrayOutputStream().use { stream ->
-                                                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                                                            stream.toByteArray()
-                                                        }
-                                                        FileOutputStream(File(dir, name)).use { it.write(bytes) }
-                                                        if (visionEnabled && !visionBusy && apiKey.isNotBlank() && model.isNotBlank()) {
-                                                            visionBusy = true
-                                                            scope.launch {
-                                                                try {
-                                                                    val observedUrl = pageView.url.orEmpty()
-                                                                    val observedStage = steps.getOrElse(index) { objective }
-                                                                    visionResult = BrowserAgent.analyzeScreenshot(apiKey, model,
-                                                                        observedStage, bytes)
-                                                                    if (visionResult.isNotBlank()) {
-                                                                        visualMemory.remember(observedUrl, observedStage, visionResult)
-                                                                        memoryNotes = visualMemory.list()
-                                                                    }
-                                                                } catch (e: Exception) {
-                                                                    visionResult = "画像認識失敗: " + (e.message ?: "画像対応モデルを選択してください")
-                                                                } finally {
-                                                                    visionBusy = false
-                                                                }
-                                                            }
-                                                        }
-                                                        message = "スクリーンショットを保存: " + name
-                                                    } finally { bitmap.recycle() }
+                                if (!WebPageCapture.shouldSchedule(autoCapture, pageUrl, lastCapturedUrl)) return
+                                val pageView = view ?: return
+                                if (pageView !== webView || pageView.url != pageUrl) return
+                                lastCapturedUrl = pageUrl
+                                captureStatus = ""
+                                val stage = index
+                                val send = visionEnabled
+                                val started = android.os.SystemClock.elapsedRealtime()
+                                captureJob = scope.launch {
+                                    try {
+                                        captureStatus = WebPageCapture.run(
+                                            android.os.Build.VERSION.SDK_INT, autoCapture, send,
+                                            current = {
+                                                autoCapture && index == stage && pageView === webView &&
+                                                    pageView.isShown && pageView.hasWindowFocus() &&
+                                                    pageView.url == pageUrl && committedUrl == pageUrl
+                                            },
+                                            protected = {
+                                                val flags = (pageView.rootView.layoutParams as? android.view.WindowManager.LayoutParams)?.flags
+                                                flags == null || (flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
+                                            },
+                                            canSend = { visionEnabled && apiKey.isNotBlank() && model.isNotBlank() },
+                                            waitForPage = {
+                                                WebPageCapture.waitForDraw(started, android.os.SystemClock::elapsedRealtime) { delay(it) }
+                                            },
+                                            draw = { drawPage(pageView) },
+                                            valid = { bytes ->
+                                                val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                                                options.outMimeType == "image/png" && options.outWidth == pageView.width &&
+                                                    options.outHeight == pageView.height
+                                            },
+                                            save = { bytes ->
+                                                cleanupCaptures()
+                                                val dir = captureDir()
+                                                check(dir.isDirectory || dir.mkdirs())
+                                                val name = "page-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".png"
+                                                val file = File(dir, name)
+                                                check(file.createNewFile())
+                                                try {
+                                                    FileOutputStream(file).use { it.write(bytes) }
+                                                } catch (e: Exception) {
+                                                    file.delete()
+                                                    throw e
                                                 }
-                                            } catch (e: Exception) {
-                                                message = "スクリーンショット保存失敗: " + (e.message ?: "不明なエラー")
+                                                name
+                                            },
+                                            analyze = { bytes ->
+                                                visionBusy = true
+                                                BrowserAgent.analyzeScreenshot(apiKey, model, steps.getOrElse(stage) { objective }, bytes)
+                                            },
+                                            rememberResult = { result ->
+                                                visualMemory.remember(pageUrl, steps.getOrElse(stage) { objective }, result)
+                                                memoryNotes = visualMemory.list()
+                                                visionResult = result
                                             }
-                                        }, 1300)
+                                        )
+                                    } finally {
+                                        if (captureJob === coroutineContext[kotlinx.coroutines.Job]) visionBusy = false
                                     }
                                 }
                             }
@@ -389,13 +433,14 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                 }
                 Text("目標: $objective", style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = autoCapture, onCheckedChange = { autoCapture = it })
+                    Checkbox(checked = autoCapture, onCheckedChange = { cancelCapture(); autoCapture = it })
                     Text("ページ移動後に自動スクショ保存")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = visionEnabled, onCheckedChange = { visionEnabled = it })
+                    Checkbox(checked = visionEnabled, onCheckedChange = { cancelCapture(); visionEnabled = it })
                     Text("スクショをAI画像認識に送信")
                 }
+                if (captureStatus.isNotBlank()) Text(captureStatus, style = MaterialTheme.typography.bodySmall)
                 if (visionBusy) Text("画像認識中…", style = MaterialTheme.typography.bodySmall)
                 if (visionResult.isNotBlank()) Text(visionResult, style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -526,8 +571,8 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                 }
                 if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = index > 0, onClick = { index--; proposal = null; moveToStep(index) }) { Text("前へ") }
-                    Button(onClick = { if (index < steps.lastIndex) { index++; proposal = null; moveToStep(index) } else onClose() }) {
+                    OutlinedButton(enabled = index > 0, onClick = { cancelCapture(); index--; proposal = null; moveToStep(index) }) { Text("前へ") }
+                    Button(onClick = { if (index < steps.lastIndex) { cancelCapture(); index++; proposal = null; moveToStep(index) } else onClose() }) {
                         Text(if (index < steps.lastIndex) "次へ" else "完了")
                     }
                 }

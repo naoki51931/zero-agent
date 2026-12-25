@@ -57,3 +57,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- A10：GuidedBrowser は View.draw を使用する。同一URLの連続撮影抑止と1.3秒待機を AccessibilityService.takeScreenshot の API 30 境界・OS間隔制限と区別する。保存と画像送信の同意を分け、画面変更後の遅延結果を採用しない。
