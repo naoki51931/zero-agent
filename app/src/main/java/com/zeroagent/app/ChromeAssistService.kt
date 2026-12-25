@@ -42,6 +42,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class ChromeAssistService : AccessibilityService() {
+    private var destroyed = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var wm: WindowManager? = null
     private var panel: LinearLayout? = null
@@ -811,7 +812,7 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (destroyed || event == null) return
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {
@@ -1322,13 +1323,45 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
+    // Feedback interruption does not end this service instance.
     override fun onInterrupt() {}
+
     override fun onDestroy() {
-        autoRunning = false
-        runToken++
-        panel?.let { wm?.removeView(it) }
-        nodes.forEach { it.recycle() }
-        scope.cancel()
-        super.onDestroy()
+        if (destroyed) return
+        destroyed = true
+        try {
+            autoRunning = false
+            runToken++
+            xResearchToken++
+            xResearchActive = false
+            proposedIndex = null
+            proposedAction = null
+            val overlay = panel
+            panel = null
+            message = null
+            showXResearchPanel = null
+            minimizeForResearch = null
+            scope.cancel()
+            approve?.isEnabled = false
+            approve = null
+            try {
+                overlay?.let { wm?.removeView(it) }
+            } catch (_: IllegalArgumentException) {
+                // WindowManager already detached the view.
+            } finally {
+                wm = null
+                val remaining = nodes
+                nodes = emptyList()
+                remaining.forEach {
+                    try {
+                        it.recycle()
+                    } catch (_: IllegalStateException) {
+                        // An already recycled node must not strand the rest.
+                    }
+                }
+            }
+        } finally {
+            super.onDestroy()
+        }
     }
 }
