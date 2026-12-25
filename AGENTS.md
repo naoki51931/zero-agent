@@ -57,3 +57,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- E15/T09 第2段階の ScreenChangeProbe は将来の ResultVerifier に渡す変化信号のみを扱う。ObservationProvider 相当の指紋取得と待機を注入し、450ms後の再観測を最大8回行う。変化から観測世代や成功を推定しない。ScreenChangeProbeTest の基準版は比較用に固定する。
