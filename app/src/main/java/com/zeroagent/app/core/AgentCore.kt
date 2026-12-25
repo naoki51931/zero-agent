@@ -26,17 +26,47 @@ internal class AgentCore(private val clock: () -> Long) {
     )
 
     sealed interface Input
-    data class Seen(val id: Long, val target: String, val authenticated: Boolean) : Input
+    private data class Seen(val id: Long, val target: String, val authenticated: Boolean) : Input
     data class Plan(val action: String, val expected: String, val effect: Effect) : Input
-    data class Permit(val until: Long) : Input
-    data object Deny : Input
-    data object Dispatch : Input
-    enum class Receipt : Input { ACCEPTED, NOT_ACCEPTED, UNKNOWN }
-    enum class Verdict : Input { VERIFIED, INCOMPLETE, FAILED }
-    data class Evidence(val source: Request, val verdict: Verdict) : Input
-    data class Confirm(val target: String) : Input
-    data class Fault(val cause: Exception) : Input
+    private data class Permit(val until: Long) : Input
+    private data object Deny : Input
+    private data object Dispatch : Input
+    private enum class Receipt : Input { ACCEPTED, NOT_ACCEPTED, UNKNOWN }
+    enum class Verdict { VERIFIED, INCOMPLETE, FAILED }
+    private data class Evidence(val source: Request, val verdict: Verdict) : Input
+    private data object OwnerConfirmed : Input
+    private class Fault(cause: Exception) : Input { val cancelled = cause is CancellationException }
     enum class Control : Input { STOP, CANCEL, PAUSE, RESUME, RECOVER, NEXT }
+
+    /** Opaque, non-copyable. Only the issuing endpoint can stamp a response. */
+    sealed interface Reply
+    private class Bound(
+        val owner: AgentCore, val origin: Request, val at: Long, val input: Input
+    ) : Reply
+
+    /** Capture at request handoff. Fake producers stand in for trusted adapters. */
+    inner class Source(private val origin: Request) {
+        init {
+            require(origin === snapshot()) { "Capture the endpoint with its live request" }
+        }
+
+        private fun issue(input: Input): Reply = Bound(this@AgentCore, origin, clock(), input)
+
+        fun observation(id: Long, target: String, authenticated: Boolean) =
+            issue(Seen(id, target, authenticated))
+        fun proposal(action: String, expected: String, effect: Effect) =
+            issue(Plan(action, expected, effect))
+        fun allow(until: Long) = issue(Permit(until))
+        fun deny() = issue(Deny)
+        fun dispatch() = issue(Dispatch)
+        fun accepted() = issue(Receipt.ACCEPTED)
+        fun confirmedNotAccepted() = issue(Receipt.NOT_ACCEPTED)
+        fun unknown() = issue(Receipt.UNKNOWN)
+        fun evidence(source: Request, verdict: Verdict) = issue(Evidence(source, verdict))
+        fun ownerConfirmed() = issue(OwnerConfirmed)
+        fun fault(cause: Exception) = issue(Fault(cause))
+        fun control(command: Control) = issue(command)
+    }
 
     private val started = mutableSetOf<String>()
     private var generation = 0L
@@ -70,7 +100,10 @@ internal class AgentCore(private val clock: () -> Long) {
     }
 
     /** Null means rejected. Stop/pause fence the whole generation, even across a racing dispatch. */
-    @Synchronized fun accept(r: Request, input: Input, at: Long): Request? {
+    @Synchronized fun accept(r: Request, reply: Reply): Request? {
+        if (reply !is Bound || reply.owner !== this || reply.origin !== r) return null
+        val input = reply.input
+        val at = reply.at
         val c = current ?: return null
         if (r.start != c.start || r.generation != c.generation) return null
         val now = clock()
@@ -81,7 +114,7 @@ internal class AgentCore(private val clock: () -> Long) {
         fun observe(): Request {
             if (c.unresolved) return fence(Phase.UNKNOWN_RESULT)
             if (c.actions >= c.start.maxActions) return fence(Phase.LIMIT)
-            return move(if (needsAuth) Phase.CHECK_AUTH else Phase.OBSERVE,
+            return move(Phase.OBSERVE,
                 Request(c.start, ++generation, 0, c.phase, now, c.start.deadline,
                     observationId = c.observationId, actions = c.actions))
         }
@@ -99,7 +132,7 @@ internal class AgentCore(private val clock: () -> Long) {
         }
         if (at !in c.since..now) return null
         if (input is Fault) return fence(when {
-            input.cause is CancellationException -> Phase.CANCELLED
+            input.cancelled -> Phase.CANCELLED
             c.unresolved -> Phase.UNKNOWN_RESULT
             else -> Phase.FAILED
         })
@@ -118,7 +151,8 @@ internal class AgentCore(private val clock: () -> Long) {
                     else -> move(Phase.PLAN, seen)
                 }
             }
-            Phase.AUTH_WAIT -> if (input == Confirm(c.start.target)) observe() else null
+            Phase.AUTH_WAIT -> if (input == OwnerConfirmed && at > c.since)
+                move(Phase.CHECK_AUTH) else null
             Phase.PLAN -> if (input is Plan && input.action.isNotBlank() && input.expected.isNotBlank())
                 move(Phase.POLICY, c.copy(plan = input, operationId = c.requestId)) else null
             Phase.POLICY -> when {
