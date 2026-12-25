@@ -3,13 +3,13 @@ package com.zeroagent.app.modelgateway
 internal enum class Purpose { ANALYSIS, PLAN, SUGGEST, GOAL }
 internal enum class Rule { NOT_TRIED, MATCH, DEFINITE_FAILURE, UNKNOWN }
 internal enum class Control { ACTIVE, CANCELLED, STOPPED }
-internal enum class Charge { NONE, HELD, FINAL }
-internal enum class Stage { READY, SENT, ACCEPTED, COMPLETE, REJECTED, UNKNOWN }
+internal enum class Charge { NONE, RESERVING, HELD, SETTLING, FINAL, RELEASED, UNCERTAIN }
+internal enum class Stage { READY, CHECKING, SENT, ACCEPTED, COMPLETE, REJECTED, UNKNOWN }
 internal enum class Fault {
     BINDING, REPLAY, POLICY, RULE, EXPIRED, CLOCK, MODEL, CAPABILITY, PRICE, BUDGET,
     AUTH, CREDIT, RATE, SERVER, HTTP, REDIRECT, DISCONNECTED, IDLE, OVERALL,
     PARTIAL, TRUNCATED, LIMIT, BAD_JSON, INVALID_ACTION, WRONG_RESULT, CONTRADICTION,
-    STALE, CANCELLED, STOPPED
+    RESERVATION_UNKNOWN, SETTLEMENT_UNKNOWN, STALE, CANCELLED, STOPPED
 }
 
 internal data class Scope(val job: Long, val generation: Long, val operation: Long, val observation: Long)
@@ -32,7 +32,10 @@ internal class Grant(
     val key: Binding, val input: Input, val selected: String, val allowed: Boolean,
     val allowImage: Boolean, val maxCost: Long, val tokens: Int, val idle: Long,
     val rule: Rule = Rule.NOT_TRIED, val target: Target? = null, val expectedGoal: Boolean? = null
-)
+) {
+    private val used = java.util.concurrent.atomic.AtomicBoolean()
+    fun claim() = used.compareAndSet(false, true)
+}
 
 internal data class Evidence(
     val model: String, val active: Boolean, val trusted: Boolean, val observed: Long,
@@ -47,10 +50,32 @@ internal interface Catalog {
 }
 internal fun interface Clock { fun now(): Long }
 
-// Nonblocking single enqueue, no redirect or retry. All ports are local fakes in this contract.
+// Identity capabilities. Binding is descriptive data, never a receipt.
+internal class Reservation(val key: Binding, val maximum: Long, private val owner: Any = Any()) {
+    private val decision = java.util.concurrent.atomic.AtomicReference<Any>()
+    fun commit(authority: Any, proof: Any) {
+        check(authority === owner && decision.compareAndSet(null, proof))
+    }
+    fun owns(proof: Any) = decision.get() === proof
+}
+internal class Dispatch(val reservation: Reservation)
+internal sealed interface Settlement {
+    val reservation: Reservation
+    class Unsent(override val reservation: Reservation) : Settlement
+    class Bill(val dispatch: Dispatch, val actual: Long) : Settlement {
+        override val reservation = dispatch.reservation
+    }
+}
+
+internal sealed interface Receipt<out T> {
+    class Confirmed<T>(val proof: T) : Receipt<T>
+    class Rejected<T>(val proof: T, val reason: Fault) : Receipt<T>
+    object Unknown : Receipt<Nothing>
+}
+
 internal interface Transport {
-    fun enqueue(key: Binding, input: Input, tokens: Int)
-    fun cancel(key: Binding)
+    fun enqueue(dispatch: Dispatch, input: Input, tokens: Int)
+    fun cancel(dispatch: Dispatch)
 }
 
 internal sealed interface Advice {
@@ -74,15 +99,15 @@ internal sealed interface Event {
 internal data class Status(
     val stage: Stage = Stage.READY, val control: Control = Control.ACTIVE,
     val charge: Charge = Charge.NONE, val units: Long = 0, val accepted: Boolean = false,
-    val fault: Fault? = null, val advice: Advice? = null
+    val fault: Fault? = null, val billingFault: Fault? = null, val advice: Advice? = null
 ) {
     override fun toString() = "Gateway($stage,$control,$charge,$accepted,$fault)"
 }
 
 internal interface Budget {
-    // Atomic across calls. Never recycle IDs, even after settlement.
-    fun reserve(key: Binding, maximum: Long): Fault?
-    fun settle(key: Binding, actual: Long): Boolean
+    // One atomic write per reservation. Only the ledger's own final bill may debit it.
+    fun reserve(order: Reservation): Receipt<Reservation>
+    fun settle(proof: Settlement): Receipt<Settlement>
 }
 
 /** One instance per trusted grant. Owner invalidates on observation, policy or selection change. */
@@ -97,131 +122,234 @@ internal class ModelGateway(
     private var bytes = 0
     private val pending get() = state.stage == Stage.SENT || state.stage == Stage.ACCEPTED
 
-    private fun fail(reason: Fault): Status {
-        val sent = state.stage != Stage.READY && state.stage != Stage.REJECTED
-        state = state.copy(stage = if (sent) Stage.UNKNOWN else Stage.REJECTED, fault = reason, advice = null)
+    private val lock = Any()
+    private val owner = Any()
+    private var dispatched: Dispatch? = null
+    private var settlementAttempted = false
+
+    // All helpers ending in Locked are pure local transitions.
+    private fun failLocked(reason: Fault): Status {
+        state = state.copy(stage = if (dispatched != null) Stage.UNKNOWN else Stage.REJECTED,
+            fault = reason, advice = null)
         return state
     }
 
-    private fun checkTime(): Long? {
-        val now = clock.now()
-        val problem = when {
-            now < last -> Fault.CLOCK
-            now >= key.deadline -> if (pending) Fault.OVERALL else Fault.EXPIRED
-            pending && now - activity >= grant.idle -> Fault.IDLE
-            else -> null
-        }
-        if (problem != null) {
-            val cancel = pending
-            fail(problem)
-            if (cancel) runCatching { transport.cancel(key) }
-            return null
-        }
-        last = now
-        return now
+    private fun reject(reason: Fault) = synchronized(lock) {
+        if (state.stage == Stage.CHECKING) failLocked(reason) else state
     }
 
-    @Synchronized fun start(request: Binding, input: Input): Status {
-        if (state.stage != Stage.READY) return state.copy(fault = Fault.REPLAY, advice = null)
+    private fun sample(): Long? = try { clock.now() } catch (_: Exception) { null }
+
+    private fun timeFaultLocked(now: Long?): Fault? = when {
+        now == null || now < last -> Fault.CLOCK
+        now >= key.deadline -> if (pending) Fault.OVERALL else Fault.EXPIRED
+        pending && now - activity >= grant.idle -> Fault.IDLE
+        else -> { last = now; null }
+    }
+
+    fun start(request: Binding, input: Input): Status {
+        synchronized(lock) {
+            if (state.stage != Stage.READY) return state.copy(fault = Fault.REPLAY, advice = null)
+            if (!grant.claim()) return failLocked(Fault.REPLAY)
+            state = state.copy(stage = Stage.CHECKING)
+        }
         val s = key.scope
-        if (request != key || input !== grant.input ||
+        if (request !== key || input !== grant.input ||
             listOf(s.job, s.generation, s.operation, s.observation, key.request, key.permit, key.reservation).any { it <= 0 }
-        ) return fail(Fault.BINDING)
+        ) return reject(Fault.BINDING)
         if (!grant.allowed || (input.image != null && !grant.allowImage) ||
             grant.tokens <= 0 || grant.idle <= 0 || grant.maxCost <= 0
-        ) return fail(Fault.POLICY)
-        if (key.purpose == Purpose.SUGGEST && grant.rule != Rule.DEFINITE_FAILURE) return fail(Fault.RULE)
-        if (key.model != grant.selected || !MODEL.matches(key.model)) return fail(Fault.MODEL)
-        checkTime() ?: return state
-        val model = runCatching { catalog.lookup(key.model) }.getOrNull() ?: return fail(Fault.MODEL)
-        if (model.model != key.model || !model.active) return fail(Fault.MODEL)
-        val price = runCatching { catalog.quote(grant) }.getOrNull() ?: return fail(Fault.PRICE)
-        val now = checkTime() ?: return state
+        ) return reject(Fault.POLICY)
+        if (key.purpose == Purpose.SUGGEST && grant.rule != Rule.DEFINITE_FAILURE) return reject(Fault.RULE)
+        if (key.model != grant.selected || !MODEL.matches(key.model)) return reject(Fault.MODEL)
+        val first = sample()
+        synchronized(lock) {
+            if (state.stage != Stage.CHECKING) return state
+            timeFaultLocked(first)?.let { return failLocked(it) }
+        }
+        val model = runCatching { catalog.lookup(key.model) }.getOrNull() ?: return reject(Fault.MODEL)
+        if (model.model != key.model || !model.active) return reject(Fault.MODEL)
+        val price = runCatching { catalog.quote(grant) }.getOrNull() ?: return reject(Fault.PRICE)
+        val now = sample() ?: return reject(Fault.CLOCK)
         if (!model.trusted || model.observed !in 0..now || now >= model.validUntil ||
             !model.structured || model.tokenLimit < grant.tokens || (input.image != null && !model.vision)
-        ) return fail(Fault.CAPABILITY)
+        ) return reject(Fault.CAPABILITY)
         if (!price.trusted || price.grant !== grant || price.until <= now ||
             price.maximum !in 1..grant.maxCost
-        ) return fail(Fault.PRICE)
-        if (state.stage != Stage.READY) return state
-        budget.reserve(key, price.maximum)?.let { return fail(it) }
-        // No transport handoff yet. A reservation wait cannot count as network inactivity.
-        val dispatch = checkTime()
-        if (state.stage != Stage.READY || dispatch == null ||
-            dispatch >= model.validUntil || dispatch >= price.until
-        ) {
-            if (!budget.settle(key, 0)) state = state.copy(charge = Charge.HELD, units = price.maximum)
-            if (state.stage != Stage.READY || dispatch == null) return state
-            return fail(if (dispatch >= model.validUntil) Fault.CAPABILITY else Fault.PRICE)
+        ) return reject(Fault.PRICE)
+        val order = Reservation(key, price.maximum, owner)
+        synchronized(lock) {
+            if (state.stage != Stage.CHECKING) return state
+            timeFaultLocked(now)?.let { return failLocked(it) }
+            state = state.copy(charge = Charge.RESERVING, units = order.maximum)
         }
-        state = Status(Stage.SENT, charge = Charge.HELD, units = price.maximum)
-        activity = dispatch
+        val receipt = try { budget.reserve(order) } catch (_: Exception) { Receipt.Unknown }
+        val confirmed = receipt is Receipt.Confirmed && receipt.proof === order
+        synchronized(lock) {
+            if (state.charge == Charge.UNCERTAIN) return state
+            if (!confirmed) {
+                val denial = if (receipt is Receipt.Rejected && receipt.proof === order) receipt.reason else null
+                val fault = denial ?: Fault.RESERVATION_UNKNOWN
+                state = state.copy(charge = if (denial != null) Charge.NONE else Charge.UNCERTAIN,
+                    units = if (denial != null) 0 else order.maximum, billingFault = fault)
+                return if (state.stage == Stage.CHECKING) failLocked(fault) else state
+            }
+            state = state.copy(charge = Charge.HELD)
+        }
+
+        val tick = if (status().stage == Stage.CHECKING) sample() else null
+        val ticket = synchronized(lock) {
+            if (state.stage != Stage.CHECKING) null else {
+                val problem = timeFaultLocked(tick) ?: when {
+                    last >= model.validUntil -> Fault.CAPABILITY
+                    last >= price.until -> Fault.PRICE
+                    else -> null
+                }
+                if (problem != null) {
+                    failLocked(problem)
+                    null
+                } else {
+                    // Irrevocable local dispatch point. Later cancellation cannot prove non-delivery.
+                    activity = last
+                    state = state.copy(stage = Stage.SENT)
+                    Dispatch(order).also { order.commit(owner, it); dispatched = it }
+                }
+            }
+        }
+        if (ticket == null) {
+            finish(Settlement.Unsent(order).also { order.commit(owner, it) })
+            return status()
+        }
         try {
-            transport.enqueue(key, input, grant.tokens)
+            transport.enqueue(ticket, input, grant.tokens)
         } catch (_: Exception) {
-            return fail(Fault.DISCONNECTED)
+            synchronized(lock) { if (pending) failLocked(Fault.DISCONNECTED) }
         }
-        return state
+        return status()
     }
 
-    @Synchronized fun status(): Status {
-        if (pending || state.stage == Stage.COMPLETE) checkTime()
-        return state
+    /** Snapshot never calls a port. The owner drives poll or signals an independent timeout. */
+    fun status(): Status = synchronized(lock) { state }
+    fun poll(): Status = timed(null, null)
+
+    private fun cancelAsync(ticket: Dispatch?) {
+        if (ticket == null) return
+        // At most one best-effort notification per gateway, even for a stuck port.
+        kotlin.concurrent.thread(isDaemon = true) {
+            try { transport.cancel(ticket) } catch (_: Exception) { /* delivery still unknown */ }
+        }
     }
 
-    @Synchronized fun invalidate(reason: Fault): Status {
-        require(reason == Fault.STALE || reason == Fault.CANCELLED || reason == Fault.STOPPED)
-        val cancel = pending
-        if (state.control == Control.STOPPED) return state
-        if (state.stage == Stage.READY || pending || state.stage == Stage.COMPLETE) fail(reason)
-        if (reason != Fault.STALE) state = state.copy(
-            control = if (reason == Fault.STOPPED) Control.STOPPED else Control.CANCELLED
-        )
-        if (cancel) runCatching { transport.cancel(key) }
-        return state
+    fun invalidate(reason: Fault): Status {
+        require(reason in listOf(Fault.STALE, Fault.CANCELLED, Fault.STOPPED, Fault.OVERALL))
+        val ticket = synchronized(lock) {
+            val cancel = if (pending) dispatched else null
+            if (reason == Fault.OVERALL) {
+                state = when (state.charge) {
+                    Charge.RESERVING -> state.copy(charge = Charge.UNCERTAIN, billingFault = Fault.RESERVATION_UNKNOWN)
+                    Charge.SETTLING -> state.copy(charge = Charge.UNCERTAIN, billingFault = Fault.SETTLEMENT_UNKNOWN)
+                    else -> state
+                }
+            }
+            if (state.control == Control.STOPPED) return state
+            if (state.stage == Stage.READY || state.stage == Stage.CHECKING ||
+                pending || state.stage == Stage.COMPLETE) failLocked(reason)
+            if (reason == Fault.CANCELLED || reason == Fault.STOPPED) state = state.copy(
+                control = if (reason == Fault.STOPPED) Control.STOPPED else Control.CANCELLED
+            )
+            cancel
+        }
+        cancelAsync(ticket)
+        return status()
     }
 
-    // Only the trusted billing port may report final charges, independently of completion.
-    @Synchronized fun settle(binding: Binding, actual: Long): Boolean {
-        if (binding != key || state.charge != Charge.HELD || actual !in 0..state.units ||
-            !budget.settle(key, actual)
-        ) return false
-        state = state.copy(charge = Charge.FINAL, units = actual)
-        return true
+    // One attempt only. A rejected or ambiguous settlement requires independent reconciliation.
+    fun settle(bill: Settlement.Bill): Boolean = finish(bill)
+
+    private fun finish(proof: Settlement): Boolean {
+        synchronized(lock) {
+            if (state.charge != Charge.HELD || settlementAttempted) return false
+            when (proof) {
+                is Settlement.Bill -> if (proof.dispatch !== dispatched ||
+                    proof.actual !in 0..state.units) return false
+                is Settlement.Unsent -> if (dispatched != null || state.stage != Stage.REJECTED) return false
+            }
+            settlementAttempted = true
+            state = state.copy(charge = Charge.SETTLING)
+        }
+        val result = try { budget.settle(proof) } catch (_: Exception) { Receipt.Unknown }
+        return synchronized(lock) {
+            if (state.charge == Charge.UNCERTAIN) return false
+            when {
+                result is Receipt.Confirmed && result.proof === proof -> {
+                    state = if (proof is Settlement.Bill) state.copy(charge = Charge.FINAL, units = proof.actual)
+                        else state.copy(charge = Charge.RELEASED, units = 0)
+                    true
+                }
+                result is Receipt.Rejected && result.proof === proof -> {
+                    state = state.copy(charge = Charge.HELD, billingFault = result.reason)
+                    false
+                }
+                else -> {
+                    state = state.copy(charge = Charge.UNCERTAIN, billingFault = Fault.SETTLEMENT_UNKNOWN)
+                    false
+                }
+            }
+        }
     }
 
-    @Synchronized fun receive(binding: Binding, event: Event): Status {
-        if (!pending) return state.copy(fault = Fault.STALE, advice = null)
-        val now = checkTime() ?: return state
-        if (binding != key) return fail(Fault.STALE)
+    fun receive(ticket: Dispatch, event: Event): Status = timed(ticket, event)
+
+    private fun timed(ticket: Dispatch?, event: Event?): Status {
+        val snapshot = synchronized(lock) {
+            if (event != null && (!pending || ticket !== dispatched))
+                return state.copy(fault = Fault.STALE, advice = null)
+            if (!pending && state.stage != Stage.COMPLETE) return state
+            state.stage
+        }
+        val now = sample()
+        var cancel: Dispatch? = null
+        val result = synchronized(lock) {
+            if (state.stage != snapshot) return state.copy(fault = Fault.STALE, advice = null)
+            val fault = timeFaultLocked(now)
+            if (fault != null) {
+                if (pending) cancel = dispatched
+                failLocked(fault)
+            } else if (event == null) state else applyLocked(event, last)
+        }
+        cancelAsync(cancel)
+        return result
+    }
+
+    private fun applyLocked(event: Event, now: Long): Status {
         when (event) {
-            Event.Lost -> return fail(Fault.DISCONNECTED)
-            Event.Partial -> return fail(Fault.PARTIAL)
-            Event.Truncated -> return fail(Fault.TRUNCATED)
+            Event.Lost -> return failLocked(Fault.DISCONNECTED)
+            Event.Partial -> return failLocked(Fault.PARTIAL)
+            Event.Truncated -> return failLocked(Fault.TRUNCATED)
             is Event.Headers -> {
-                if (state.accepted) return fail(Fault.CONTRADICTION)
+                if (state.accepted) return failLocked(Fault.CONTRADICTION)
                 when (event.code) {
-                    206 -> return fail(Fault.PARTIAL)
+                    206 -> return failLocked(Fault.PARTIAL)
                     in 200..299 -> state = state.copy(stage = Stage.ACCEPTED, accepted = true)
-                    in 300..399 -> return fail(Fault.REDIRECT)
-                    401, 403 -> return fail(Fault.AUTH)
-                    402 -> return fail(Fault.CREDIT)
-                    429 -> return fail(Fault.RATE)
-                    in 500..599 -> return fail(Fault.SERVER)
-                    else -> return fail(Fault.HTTP)
+                    in 300..399 -> return failLocked(Fault.REDIRECT)
+                    401, 403 -> return failLocked(Fault.AUTH)
+                    402 -> return failLocked(Fault.CREDIT)
+                    429 -> return failLocked(Fault.RATE)
+                    in 500..599 -> return failLocked(Fault.SERVER)
+                    else -> return failLocked(Fault.HTTP)
                 }
             }
             is Event.Progress -> {
-                if (!state.accepted || event.totalBytes <= bytes) return fail(Fault.CONTRADICTION)
-                if (event.totalBytes > MAX_BYTES) return fail(Fault.LIMIT)
+                if (!state.accepted || event.totalBytes <= bytes) return failLocked(Fault.CONTRADICTION)
+                if (event.totalBytes > MAX_BYTES) return failLocked(Fault.LIMIT)
                 bytes = event.totalBytes
             }
             is Event.End -> {
-                if (!state.accepted) return fail(Fault.CONTRADICTION)
+                if (!state.accepted) return failLocked(Fault.CONTRADICTION)
                 if (event.tokens !in 1..grant.tokens || event.body.length > MAX_BYTES ||
                     event.body.toByteArray().size > MAX_BYTES
-                ) return fail(Fault.LIMIT)
-                if (event.body.toByteArray().size < bytes) return fail(Fault.PARTIAL)
+                ) return failLocked(Fault.LIMIT)
+                if (event.body.toByteArray().size < bytes) return failLocked(Fault.PARTIAL)
                 return decode(event.body)
             }
         }
@@ -231,17 +359,17 @@ internal class ModelGateway(
 
     // Deliberately narrow fixture JSON subset: one canonical string field, no escapes.
     private fun decode(body: String): Status {
-        val (field, value) = OBJECT.matchEntire(body)?.destructured ?: return fail(Fault.BAD_JSON)
-        if (field != key.purpose.name || value.isBlank()) return fail(Fault.WRONG_RESULT)
+        val (field, value) = OBJECT.matchEntire(body)?.destructured ?: return failLocked(Fault.BAD_JSON)
+        if (field != key.purpose.name || value.isBlank()) return failLocked(Fault.WRONG_RESULT)
         val advice = when (key.purpose) {
             Purpose.ANALYSIS -> Advice.Analysis(value)
             Purpose.PLAN -> Advice.Plan(value)
             Purpose.GOAL -> {
-                val claim = value.toBooleanStrictOrNull() ?: return fail(Fault.WRONG_RESULT)
-                if (grant.expectedGoal != null && grant.expectedGoal != claim) return fail(Fault.CONTRADICTION)
+                val claim = value.toBooleanStrictOrNull() ?: return failLocked(Fault.WRONG_RESULT)
+                if (grant.expectedGoal != null && grant.expectedGoal != claim) return failLocked(Fault.CONTRADICTION)
                 Advice.GoalClaim(claim)
             }
-            Purpose.SUGGEST -> candidate(value) ?: return fail(Fault.INVALID_ACTION)
+            Purpose.SUGGEST -> candidate(value) ?: return failLocked(Fault.INVALID_ACTION)
         }
         state = state.copy(stage = Stage.COMPLETE, advice = advice)
         return state
