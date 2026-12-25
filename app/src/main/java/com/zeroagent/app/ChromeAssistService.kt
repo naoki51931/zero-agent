@@ -1260,15 +1260,8 @@ class ChromeAssistService : AccessibilityService() {
         return ("url=" + (visibleBrowserUrl() ?: "unknown") + "|" + parts.joinToString("|")).take(8000)
     }
 
-    private suspend fun screenChanged(before: String?): Boolean {
-        if (before == null) return false
-        repeat(8) {
-            delay(450)
-            val after = screenFingerprint()
-            if (after != null && after != before) return true
-        }
-        return false
-    }
+    private suspend fun screenChanged(before: String?): Boolean =
+        ScreenChangeProbe.awaitChange(before, { delay(it) }, ::screenFingerprint)
 
     private fun clickNodeOrTap(node: AccessibilityNodeInfo, index: Int): Boolean {
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
