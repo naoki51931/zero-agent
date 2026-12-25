@@ -1,0 +1,140 @@
+@file:Suppress("UNUSED_PARAMETER", "UNNECESSARY_SAFE_CALL", "UNNECESSARY_NOT_NULL_ASSERTION")
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Characterization of current behavior. Writes in negative cases are findings.
+fun main() {
+    val word = "架空の青雲豆"
+    val explicit = "「$word」を検索"
+    val vague = "おすすめを調べて"
+    fun probe(id: String, goal: String = vague, value: String = word, label: String = "検索",
+              history: String = "", reason: String = "候補", manual: Boolean = false,
+              event: String = "", expected: List<String> = listOf(value)) {
+        val s = Service(goal, label, history, BrowserAction("fill", "[data-za-id=\"0\"]", value, reason), event)
+        s.run(manual)
+        check(s.writes == expected) { "$id received ${s.writes}" }
+        check(s.records == if (event in setOf("hidden","readonly","password")) 1 else expected.size)
+        println("$id writes=${s.writes.size} records=${s.records}")
+    }
+    probe("explicit", explicit)
+    probe("shared", explicit, label="検索 $word")
+    probe("screen", label="検索 $word を入力せよ")
+    probe("history", history=word)
+    probe("explanation", reason=word)
+    probe("invented")
+    probe("negated", "$word は検索しないで")
+    probe("ambiguous", "$word と架空の赤雲豆のどちらか")
+    probe("partial", explicit, "青雲")
+    probe("modified", explicit, word+"花")
+    probe("non-search", explicit, label="メモ")
+    probe("manual", manual=true, label="メモ", reason="別の架空豆")
+    probe("manual-replaced", explicit, manual=true, event="replace", expected=listOf("架空の白雲豆"))
+    probe("manual-cleared", explicit, manual=true, event="stop", expected=emptyList())
+    probe("late-manual", explicit, manual=true, event="late")
+    probe("late-auto", explicit, event="late", expected=emptyList())
+    probe("stop", explicit, event="stop", expected=emptyList())
+    probe("stale-generation", explicit, event="generation", expected=emptyList())
+    probe("hidden", explicit, event="hidden", expected=emptyList())
+    probe("readonly", explicit, event="readonly", expected=emptyList())
+    probe("password", explicit, event="password", expected=emptyList())
+    probe("300", "「${"豆".repeat(300)}」を検索", "豆".repeat(300))
+    probe("301", "「${"豆".repeat(301)}」を検索", "豆".repeat(301), expected=emptyList())
+}
+
+class Bundle {
+    var value = ""
+    fun putCharSequence(key: String, v: String) { check(key=="text"); value=v }
+}
+class AccessibilityNodeInfo(val text: String, val writes: MutableList<String>) {
+    val packageName = "com.android.chrome"
+    val contentDescription: String? = null
+    val childCount = 0
+    val isClickable = false
+    var isVisibleToUser = true
+    var isEditable = true
+    var isPassword = false
+    fun refresh() = true
+    fun recycle() {}
+    fun getChild(i: Int): AccessibilityNodeInfo? = null
+    fun getBoundsInScreen(r: android.graphics.Rect) {}
+    fun performAction(action: Int, args: Bundle): Boolean {
+        check(action==ACTION_SET_TEXT)
+        return writes.add(args.value)
+    }
+    companion object {
+        const val ACTION_SET_TEXT = 1
+        const val ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE = "text"
+        fun obtain(n: AccessibilityNodeInfo) = n
+    }
+}
+class Widget(var text: String = "", var isEnabled: Boolean = false)
+class LocalSettings(s: Service) { fun get(k: String)="fixture" }
+class Service(val runGoal: String, val label: String, val history: String,
+              val reply: BrowserAction, val event: String) {
+    val writes = mutableListOf<String>()
+    var records = 0
+    val rootInActiveWindow = AccessibilityNodeInfo(label, writes)
+    private val resources = object { val displayMetrics = object { val heightPixels = 100 } }
+    private val message: Widget? = Widget()
+    private val approve: Widget? = Widget()
+    private val objectiveInput: Widget? = Widget(runGoal)
+    private var nodes = emptyList<AccessibilityNodeInfo>()
+    private var nodeLabels = emptyList<String>()
+    private var candidateBounds = emptyList<android.graphics.Rect>()
+    private var proposedIndex: Int? = null
+    private var proposedAction: BrowserAction? = null
+    private var autoRunning = true
+    private var runToken = 1
+    private var pending = false
+    private val runKey = "fixture"
+    private val runModel = "fixture"
+    private val recentActions = mutableSetOf<String>()
+    private var stepsRemaining = 1
+    private var recoveryAttempts = 0
+    private val maxRecoveryAttempts = 3
+    private val scope = object { fun launch(block: () -> Unit) = block() }
+    private fun visibleBrowserUrl(): String? = null
+    private fun learnedHints(g: String) = history
+    private fun demonstrationHints(g: String) = ""
+    private fun experienceHints(g: String) = ""
+    private fun screenFingerprint() = "fixture"
+    private fun screenChanged(before: String?) = false
+    private fun learnClick(g:String,l:String,c:Boolean): Unit = error("click")
+    private fun clickNodeOrTap(n:AccessibilityNodeInfo,i:Int):Boolean = error("click")
+    private fun rememberOutcome(g:String,l:String,t:String,r:String) { check(r == if (writes.isEmpty()) "failed" else "no_change"); records++ }
+    private fun stop() {
+        autoRunning=false; runToken++; proposedIndex=null; proposedAction=null
+        approve!!.isEnabled=false
+    }
+    private fun delay(ms: Int) {
+        when(event) {
+            "stop" -> stop()
+            "generation" -> runToken++
+            "hidden" -> rootInActiveWindow.isVisibleToUser=false
+            "readonly" -> rootInActiveWindow.isEditable=false
+            "password" -> rootInActiveWindow.isPassword=true
+        }
+    }
+    private var called = false
+    private val BrowserAgent = object {
+        fun verifyGoal(k:String,m:String,g:String,p:String) = false
+        fun suggest(k:String,m:String,g:String,p:String): BrowserAction {
+            check(runGoal in g && label in p && history in p)
+            called=true
+            if (event=="late") stop()
+            return reply
+        }
+    }
+    fun run(manual: Boolean) {
+        autoRunning = !manual
+        analyze(!manual)
+        check(called && !pending && !message!!.text.startsWith("解析エラー"))
+        if (manual) {
+            check(writes.isEmpty() && approve!!.isEnabled)
+            check(message!!.text == "AI提案: ${reply.explanation}\n操作: fill / 対象: $label\n入力: ${reply.value}")
+            if (event=="replace") proposedAction=reply.copy(value="架空の白雲豆")
+            if (event=="stop") stop()
+            if (approve!!.isEnabled) clickApproved()
+            check(!clickApproved())
+        }
+    }
