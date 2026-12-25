@@ -7,12 +7,12 @@ import java.io.File
 import java.util.UUID
 
 /** Stores observable action/outcome pairs, not credentials, cookies, or screenshots. */
-class EpisodeMemory(context: Context) {
+class EpisodeMemory internal constructor(private val file: File) {
+    constructor(context: Context) : this(File(context.filesDir, "agent_episodes.json"))
     data class Episode(
         val id: String, val time: Long, val host: String, val goal: String,
         val action: String, val before: String, val after: String, val outcome: String, val reason: String
     )
-    private val file = File(context.filesDir, "agent_episodes.json")
     private val allowed = setOf("success", "failed", "unknown")
     @Synchronized
     private fun readAll(): List<Episode> = try {
