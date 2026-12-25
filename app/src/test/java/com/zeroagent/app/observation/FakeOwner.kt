@@ -1,10 +1,43 @@
 package com.zeroagent.app.observation
 
-/** Fixed synthetic metadata only. Null source means not requested. */
-internal data class Sample(
-    val quality: Quality = Quality.COMPLETE, val bytes: Long = 64,
-    val stale: ObservationId? = null, val region: Region? = null
-)
+/** Simulator settings only. A returned sample always has its own immutable provenance. */
+internal sealed interface Input
+internal data class Generate(
+    val quality: Quality = Quality.COMPLETE, val bytes: Long = 64
+) : Input
+internal enum class Fault : Input { OLD, FUTURE, OTHER_ID, OTHER_SOURCE, POST, MEDIA, AREA }
+internal class Replay(val result: Evidence?) : Input
+
+private class Feed(val kind: Source) {
+    val issuer = Issuer(kind)
+    var calls = 0
+
+    fun read(input: Input?, ticket: Ticket, region: Region, now: Long): Evidence? {
+        calls++
+        return when (input) {
+            null -> null
+            is Replay -> input.result
+            is Fault -> Evidence(
+                ticket,
+                when (input) {
+                    Fault.OLD -> now - 1
+                    Fault.FUTURE -> now + 1
+                    else -> now
+                },
+                if (input == Fault.OTHER_ID) ObservationId() else ticket.id,
+                if (input == Fault.OTHER_SOURCE) Source.entries.first { it != kind } else kind,
+                when (input) {
+                    Fault.POST -> region.copy(post = Target())
+                    Fault.MEDIA -> region.copy(media = Target())
+                    Fault.AREA -> region.copy(area = region.area.copy(left = region.area.left + 1))
+                    else -> region
+                },
+                Quality.COMPLETE, 64
+            )
+            is Generate -> Evidence(ticket, now, ticket.id, kind, region, input.quality, input.bytes)
+        }
+    }
+}
 
 internal class Tree(nodes: List<Node?>) {
     private val snapshot = if (nodes.size in 1..1024) nodes.toList() else emptyList()
@@ -12,9 +45,9 @@ internal class Tree(nodes: List<Node?>) {
     operator fun get(index: Int) = snapshot[index]
 }
 
-internal data class Frame(
+internal data class Scene(
     val screen: Screen, val region: Region, val nodes: Tree,
-    val tree: Sample? = Sample(), val image: Sample? = null, val ocr: Sample? = null
+    val tree: Input? = Generate(), val image: Input? = null, val ocr: Input? = null
 )
 
 /**
@@ -24,8 +57,10 @@ internal data class Frame(
  */
 internal class FakeOwner(
     private val expected: Screen, private val wanted: Target,
-    private val expectedRegion: Region, initial: Frame
+    private val expectedRegion: Region, initial: Scene
 ) {
+    private val feeds = Source.entries.associateWith { Feed(it) }
+    fun calls(source: Source) = feeds.getValue(source).calls
     private var frame = initial
     private var now = 0L
     private var stopped = false
@@ -34,13 +69,17 @@ internal class FakeOwner(
     var reads = 0
         private set
 
+    internal class Read(
+        val node: Node, val tree: Evidence, val image: Evidence?, val ocr: Evidence?
+    )
+
     private class Pending(
-        val id: ObservationId, val start: Long, val node: Node,
-        val tree: Evidence, val image: Evidence?, val ocr: Evidence?
+        val id: ObservationId, val start: Long, val request: Request, val first: Read,
+        var completion: Read? = null
     )
 
     val provider = object : ObservationProvider {
-        override fun begin() = start()
+        override fun begin(request: Request) = start(request)
         override fun current(id: ObservationId) = lookup(id)
     }
 
@@ -49,7 +88,7 @@ internal class FakeOwner(
         live = null
     }
 
-    @Synchronized fun event(next: Frame) {
+    @Synchronized fun event(next: Scene) {
         invalidate()
         frame = next
     }
@@ -70,18 +109,23 @@ internal class FakeOwner(
 
     private fun eligible() = !stopped && frame.screen.safe() && frame.screen == expected
 
-    private fun inspect(id: ObservationId): Pending? {
+    private fun inspect(id: ObservationId, request: Request, phase: Phase): Read? {
         val scope = frame.region
         if (scope != expectedRegion || !scope.area.inside(expected.width, expected.height)) return null
-        fun sample(input: Sample?, source: Source): Evidence? {
-            if (input == null || input.quality != Quality.COMPLETE ||
-                input.bytes !in 1L..MAX_BYTES || (input.stale ?: id) !== id ||
-                (input.region ?: scope) != scope) return null
-            return Evidence(id, source, scope, input.quality, input.bytes)
+        // Issue and consume each ticket synchronously, once, on its designated channel.
+        fun sample(input: Input?, source: Source): Evidence? {
+            val feed = feeds.getValue(source)
+            val ticket = Ticket(id, feed.issuer, phase, expectedRegion, now)
+            val result = feed.read(input, ticket, scope, now) ?: return null
+            return result.takeIf {
+                it.ticket === ticket && it.id === id && it.source == source &&
+                    it.scope == ticket.scope && it.capturedAt in ticket.issuedAt..now &&
+                    it.quality == Quality.COMPLETE && it.bytes in 1L..MAX_BYTES
+            }
         }
         val tree = sample(frame.tree, Source.TREE) ?: return null
-        val image = frame.image?.let { sample(it, Source.IMAGE) ?: return null }
-        val ocr = frame.ocr?.let { sample(it, Source.OCR) ?: return null }
+        val image = if (request.image) sample(frame.image, Source.IMAGE) ?: return null else null
+        val ocr = if (request.ocr) sample(frame.ocr, Source.OCR) ?: return null else null
         if (tree.bytes + (image?.bytes ?: 0L) + (ocr?.bytes ?: 0L) > MAX_BYTES) return null
 
         val nodes = frame.nodes
@@ -95,31 +139,49 @@ internal class FakeOwner(
                 node.region != scope || (node.role == Role.FIELD && !node.focused)) return null
             found = node
         }
-        return Pending(id, now, found ?: return null, tree, image, ocr)
+        return Read(found ?: return null, tree, image, ocr)
     }
 
-    @Synchronized private fun start(): ObservationId? {
+    @Synchronized private fun start(request: Request): ObservationId? {
         if (pending != null) return null
         live = null
         if (!eligible()) return null
         reads++
-        pending = inspect(ObservationId())
-        return pending?.id
+        val id = ObservationId()
+        val first = inspect(id, request, Phase.START) ?: return null
+        pending = Pending(id, now, request, first)
+        return id
     }
 
-    /** A late callback carries only its original ticket, endRead models a fresh trusted probe without event delivery. */
-    @Synchronized fun finish(id: ObservationId, endRead: Frame? = null): Observation? {
-        val first = pending ?: return null
-        if (first.id !== id) return null
+    // Test-only access to the exact start reply for adversarial replay.
+    @Synchronized fun startReply() = pending?.first
+
+    /** Independent trusted probe. Scene describes the simulated environment, never a reply. */
+    @Synchronized fun completeRead(id: ObservationId, scene: Scene): Read? {
+        val active = pending ?: return null
+        if (id !== active.id || active.completion != null) return null
         pending = null
-        if (endRead != null) frame = endRead
-        if (!eligible() || now >= first.start + TTL) return null
+        if (scene === frame) return null
+        frame = scene
+        if (!eligible() || now >= active.start + TTL) return null
         reads++
-        val last = inspect(id) ?: return null
-        if (last.node != first.node || last.tree != first.tree ||
-            last.image != first.image || last.ocr != first.ocr) return null
-        return Observation(id, expected, first.start, now, first.start + TTL,
-            last.node, last.tree, last.image, last.ocr).also { live = it }
+        val last = inspect(id, active.request, Phase.COMPLETE) ?: return null
+        active.completion = last
+        pending = active
+        return last
+    }
+
+    @Synchronized fun finish(id: ObservationId, reply: Read?): Observation? {
+        val active = pending ?: return null
+        if (id !== active.id) return null
+        pending = null
+        if (reply == null || reply !== active.completion || !eligible() ||
+            now >= active.start + TTL) return null
+        val first = active.first
+        if (reply.node != first.node || reply.tree.bytes != first.tree.bytes ||
+            reply.image?.bytes != first.image?.bytes || reply.ocr?.bytes != first.ocr?.bytes) return null
+        return Observation(active.request, id, expected, active.start, reply.tree.capturedAt,
+            active.start + TTL, reply.node, reply.tree, reply.image, reply.ocr).also { live = it }
     }
 
     @Synchronized private fun lookup(id: ObservationId) =

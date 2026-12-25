@@ -33,17 +33,29 @@ internal data class Node(
 )
 
 internal data class Region(val post: Target, val media: Target, val area: Area)
-internal data class Evidence(
+internal enum class Request(val image: Boolean, val ocr: Boolean) {
+    TREE(false, false), TREE_IMAGE(true, false), TREE_OCR(false, true), ALL(true, true)
+}
+
+internal enum class Phase { START, COMPLETE }
+internal class Issuer(val source: Source)
+internal class Ticket(
+    val id: ObservationId, val issuer: Issuer, val phase: Phase,
+    val scope: Region, val issuedAt: Long
+)
+
+internal class Evidence(
+    val ticket: Ticket, val capturedAt: Long,
     val id: ObservationId, val source: Source, val scope: Region,
     val quality: Quality, val bytes: Long
 )
 
 internal class Observation(
-    val id: ObservationId, val screen: Screen, val started: Long, val completed: Long,
+    val request: Request, val id: ObservationId, val screen: Screen, val started: Long, val completed: Long,
     val expires: Long, val node: Node, val tree: Evidence, val image: Evidence?, val ocr: Evidence?
 )
 
 internal interface ObservationProvider {
-    fun begin(): ObservationId?
+    fun begin(request: Request): ObservationId?
     fun current(id: ObservationId): Observation?
 }
