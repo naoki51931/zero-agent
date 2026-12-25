@@ -7,14 +7,14 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 class RecoveryEngineTest {
-    private val first = Step(1, 1, "A")
+    private val first = Step("A", 1, 1, "A")
     private var s = Snapshot(first, RunState.ACTIVE, Failure.LOCAL, Effect.LOCAL, 8, 1, 1,
         callsLeft = 1, remainingMicros = 10, quoteMicros = 10)
     private var clock = 10L
     private var reads = 0
     private var result: (Reading) -> Reading? = { it }
     private fun engine(actions: Int = 50, recoveries: Int = 3) =
-        RecoveryEngine(1, 100, 20, actions, recoveries, { clock }, { s }) {
+        RecoveryEngine("A", 1, 100, 20, actions, recoveries, { clock }, { s }) {
             reads++
             result(Reading(it, reads + 1L, clock, Evidence.CONFIRMED_FAILURE,
                 if (s.failure == Failure.RULE_FAILED) first else null))
@@ -107,14 +107,19 @@ class RecoveryEngineTest {
     @Test fun authenticationNeedsFreshConfirmationAndRead() {
         val e = engine()
         s = s.copy(failure = Failure.AUTH)
-        assertEquals(Decision.WaitForOwner, e.assess(first))
+        val initial = e.assess(first) as Decision.WaitForOwner
         assertEquals(0, reads)
-        s = s.copy(confirmedAt = 9)
-        result = { it.copy(evidence = Evidence.AUTH_REQUIRED) }
-        repeat(2) { assertEquals(Decision.WaitForOwner, e.assess(first)) }
-        assertEquals(1, reads)
         clock = 12
-        s = s.copy(confirmedAt = 11)
+        s = s.copy(confirmation = Confirmation(initial, 11))
+        result = { it.copy(evidence = Evidence.AUTH_REQUIRED) }
+        val again = e.assess(first) as Decision.WaitForOwner
+        assertNotSame(initial, again)
+        assertSame(again, e.assess(first))
+        assertEquals(1, reads)
+        clock = 15
+        s = s.copy(confirmation = Confirmation(initial, 14))
+        assertSame(again, e.assess(first))
+        s = s.copy(confirmation = Confirmation(again, 14))
         result = { it.copy(evidence = Evidence.AUTHENTICATED) }
         e.rule()
     }
@@ -156,10 +161,174 @@ class RecoveryEngineTest {
     }
 
     @Test fun concurrentDuplicate() {
+        assertSingleProposal(engine())
+    }
+
+    @Test fun jobCollision() {
+        fun target(job: String) = Step(job, 1, 1, "A")
+        s = s.copy(step = target("B"))
+        assertEquals(Decision.Stop(Halt.STALE_ACTION), engine().assess(target("A")))
+    }
+
+    @Test fun localCannotClearAuth() {
+        val e = engine()
+        s = s.copy(failure = Failure.AUTH)
+        assertTrue(e.assess(first) is Decision.WaitForOwner)
+        s = s.copy(failure = Failure.LOCAL)
+        assertTrue(e.assess(first) is Decision.WaitForOwner)
+    }
+
+    @Test fun reclassificationCannotReplan() {
+        val e = engine()
+        e.rule()
+        next("A", Failure.AUTH)
+        assertTrue(e.assess(s.step) is Decision.WaitForOwner)
+        s = s.copy(failure = Failure.RULE_FAILED)
+        assertTrue(e.assess(s.step) is Decision.WaitForOwner)
+    }
+
+    private fun initialApproval(at: Long) {
+        s = s.copy(failure = Failure.AUTH, confirmation = Confirmation(Decision.WaitForOwner(first, 8, 8), at))
+        result = { it.copy(evidence = Evidence.AUTHENTICATED, takenAt = ++clock) }
+        assertTrue(engine().assess(first) is Decision.WaitForOwner)
+        assertEquals(0, reads)
+    }
+
+    @Test fun earlierApproval() = initialApproval(9)
+    @Test fun simultaneousApproval() = initialApproval(10)
+
+    @Test fun differentTargetCannotResume() {
+        val e = engine()
+        s = s.copy(failure = Failure.AUTH)
+        val wait = e.assess(first) as Decision.WaitForOwner
+        clock = 12
+        s = s.copy(step = first.copy(site = "B"), confirmation = Confirmation(wait, 11))
+        result = { it.copy(evidence = Evidence.AUTHENTICATED) }
+        assertFalse(e.assess(s.step) is Decision.ToPolicy)
+    }
+
+    @Test fun interruptionCancels() {
+        result = { throw InterruptedException() }
+        try {
+            engine().expect(Halt.CANCELLED)
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    private fun RecoveryEngine.beginAuth(): Decision.WaitForOwner {
+        s = s.copy(failure = Failure.AUTH, confirmation = null)
+        return assess(first) as Decision.WaitForOwner
+    }
+
+    private fun RecoveryEngine.confirm() {
+        val wait = beginAuth()
+        s = s.copy(confirmation = Confirmation(wait, ++clock))
+        clock++
+        result = { it.copy(evidence = Evidence.AUTHENTICATED) }
+    }
+
+    @Test fun proofTimeAndFreshRetry() {
+        val e = engine()
+        val wait = e.beginAuth()
+        for (at in listOf(9L, 10L)) {
+            s = s.copy(confirmation = Confirmation(wait, at))
+            assertSame(wait, e.assess(first))
+        }
+        s = s.copy(confirmation = Confirmation(wait, 12))
+        val fresh = e.assess(first) as Decision.WaitForOwner
+        clock = 13
+        assertSame(fresh, e.assess(first))
+        assertEquals(0, reads)
+        s = s.copy(confirmation = Confirmation(fresh, 12))
+        result = { it.copy(evidence = Evidence.AUTHENTICATED) }
+        e.rule()
+    }
+
+    @Test fun anotherWaitOnIdenticalStepCannotConfirm() {
+        val e = engine()
+        val wait = e.beginAuth()
+        val foreign = engine().beginAuth()
+        clock = 12
+        s = s.copy(confirmation = Confirmation(foreign, 11))
+        assertSame(wait, e.assess(first))
+        assertEquals(0, reads)
+    }
+
+    @Test fun exactOwnerAndIndependentReading() {
+        for (other in listOf(first.copy(jobId = "B"), first.copy(generation = 2),
+            first.copy(action = 2), first.copy(site = "B"))) {
+            val e = engine()
+            e.confirm()
+            val original = s
+            s = s.copy(step = other)
+            e.expect(Halt.STALE_ACTION)
+            s = original.copy(confirmation = Confirmation(Decision.WaitForOwner(other, 8, 10), clock - 1))
+            assertTrue(e.assess(first) is Decision.WaitForOwner)
+            s = original
+            result = { it.copy(step = other, evidence = Evidence.AUTHENTICATED) }
+            e.expect(Halt.STALE_READ)
+        }
+        assertEquals(4, reads)
+    }
+
+    @Test fun authenticationEvidenceMustFollowConfirmation() {
+        engine().apply {
+            confirm()
+            clock--
+            expect(Halt.STALE_READ)
+        }
+        engine().apply {
+            confirm()
+            result = { it }
+            expect(Halt.UNKNOWN)
+        }
+        engine().apply {
+            confirm()
+            result = { it.copy(id = 1, evidence = Evidence.AUTHENTICATED) }
+            expect(Halt.STALE_READ)
+        }
+    }
+
+    @Test fun waitingNeverOverridesTerminalState() {
+        for (state in listOf(RunState.STOPPED, RunState.CANCELLED)) {
+            engine().apply {
+                beginAuth()
+                s = s.copy(state = state)
+                expect(Halt.valueOf(state.name))
+                s = s.copy(state = RunState.ACTIVE)
+            }
+        }
+        engine().apply {
+            beginAuth()
+            s = s.copy(effect = Effect.PAID, failure = Failure.UNKNOWN)
+            expect(Halt.MANUAL_REVIEW)
+        }
+        s = s.copy(effect = Effect.LOCAL)
+        engine().apply {
+            beginAuth()
+            clock = 100
+            expect(Halt.EXPIRED)
+        }
+        assertEquals(0, reads)
+    }
+
+    @Test fun concurrentConfirmationProducesOneProposal() {
+        val e = engine()
+        e.confirm()
+        assertSingleProposal(e)
+    }
+
+    private fun assertSingleProposal(e: RecoveryEngine) {
+        val evidence = result
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        result = { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)); it }
-        val e = engine()
+        result = {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            evidence(it)
+        }
         val task = FutureTask { e.assess(first) }
         Thread(task).start()
         try {
@@ -169,6 +338,7 @@ class RecoveryEngineTest {
             release.countDown()
         }
         assertTrue(task.get(5, TimeUnit.SECONDS) is Decision.ToPolicy)
+        e.expect(Halt.DUPLICATE)
         assertEquals(1, reads)
     }
 }

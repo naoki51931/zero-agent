@@ -19,12 +19,16 @@ internal enum class Halt {
 
 // action and observation are monotonic sequences. site is a trusted semantic step,
 // independent of transient node IDs. All timestamps use one monotonic clock.
-internal data class Step(val generation: Long, val action: Long, val site: String)
+internal data class Step(val jobId: String, val generation: Long, val action: Long, val site: String)
+
+// Only the trusted owner records an actual user confirmation on its own clock.
+// Never deserialize a wait or accept a timestamp from a page, model or request.
+internal data class Confirmation(val wait: Decision.WaitForOwner, val at: Long)
 
 internal data class Snapshot(
     val step: Step, val state: RunState, val failure: Failure, val effect: Effect,
     val failedAt: Long, val observation: Long, val actionsUsed: Int,
-    val confirmedAt: Long? = null,
+    val confirmation: Confirmation? = null,
     val callsLeft: Int? = null, val remainingMicros: Long? = null, val quoteMicros: Long? = null
 )
 
@@ -34,7 +38,8 @@ internal data class Reading(
 
 internal sealed interface Decision {
     data class Stop(val reason: Halt) : Decision
-    data object WaitForOwner : Decision
+    // Reference identity distinguishes repeated challenges even on the same step.
+    class WaitForOwner(val step: Step, val failedAt: Long, val since: Long) : Decision
     // No executable payload. Both proposals require a new policy decision.
     data class ToPolicy(val reading: Reading, val kind: Kind) : Decision
     enum class Kind { RULE, REPLAN }
@@ -44,7 +49,7 @@ internal sealed interface Decision {
  * readOnly obtains fresh, independently verified evidence for this exact failed step.
  * Neither callback may execute actions. No persistence or cross-engine locking. */
 internal class RecoveryEngine(
-    private val generation: Long, private val deadline: Long, private val maxAge: Long,
+    private val jobId: String, private val generation: Long, private val deadline: Long, private val maxAge: Long,
     private val actionLimit: Int, private val recoveryLimit: Int,
     private val now: () -> Long, private val owner: () -> Snapshot,
     private val readOnly: (Step) -> Reading?
@@ -54,7 +59,7 @@ internal class RecoveryEngine(
     private var previous: Step? = null
     private var beforePrevious: Step? = null
     private var lastRead = -1L
-    private var authAfter: Long? = null
+    private var pending: Decision.WaitForOwner? = null
     private var lastActions = -1
     private var used = 0
     private var replanned = false
@@ -69,6 +74,9 @@ internal class RecoveryEngine(
         return try {
             terminal?.let { return Decision.Stop(it) }
             evaluate(step)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            stop(Halt.CANCELLED)
         } catch (_: CancellationException) {
             stop(Halt.CANCELLED)
         } catch (_: Exception) {
@@ -90,14 +98,22 @@ internal class RecoveryEngine(
         else -> null
     }
 
+    private fun waitForOwner(s: Snapshot, time: Long) =
+        Decision.WaitForOwner(s.step, s.failedAt, time).also { pending = it }
+
     private fun evaluate(step: Step): Decision {
         val s = owner()
-        if (step != s.step || step.generation != generation || step.action < 0 || step.site.isBlank())
+        if (jobId.isBlank() || step.jobId != jobId || step != s.step ||
+            step.generation != generation || step.action < 0 || step.site.isBlank())
             return Decision.Stop(Halt.STALE_ACTION)
         val start = now()
         checkOwner(s, start)?.let { return stop(it) }
         if (step.action <= (previous?.action ?: -1L)) return Decision.Stop(Halt.DUPLICATE)
         if (s.actionsUsed <= lastActions) return stop(Halt.STALE_ACTION)
+        val wait = pending
+        var after = s.failedAt
+        if (wait != null && (step != wait.step || s.failedAt != wait.failedAt))
+            return Decision.Stop(Halt.STALE_ACTION)
         when (s.failure) {
             Failure.UNKNOWN -> return stop(Halt.MANUAL_REVIEW)
             Failure.RATE -> return stop(Halt.RATE)
@@ -105,11 +121,14 @@ internal class RecoveryEngine(
             Failure.MALFORMED -> return stop(Halt.MALFORMED)
             Failure.TRANSPORT -> return stop(Halt.TRANSPORT)
             Failure.AUTH -> {
-                val confirmed = s.confirmedAt ?: return Decision.WaitForOwner
-                if (confirmed <= (authAfter ?: -1L)) return Decision.WaitForOwner
-                if (confirmed !in s.failedAt..start) return stop(Halt.STALE_ACTION)
+                if (wait == null) return waitForOwner(s, start)
+                val proof = s.confirmation ?: return wait
+                if (proof.wait !== wait || proof.at <= wait.since) return wait
+                // Invalidate a future proof so it cannot become valid by waiting.
+                if (proof.at > start) return waitForOwner(s, start)
+                after = proof.at
             }
-            Failure.LOCAL, Failure.RULE_FAILED -> if (authAfter != null) return Decision.WaitForOwner
+            Failure.LOCAL, Failure.RULE_FAILED -> if (wait != null) return wait
         }
         if (s.effect == Effect.SEARCH_SUBMITTED) return stop(Halt.OBSERVE_ONLY)
         if (s.effect != Effect.LOCAL) return stop(Halt.UNSAFE)
@@ -133,18 +152,17 @@ internal class RecoveryEngine(
         if (current != s) return stop(Halt.STALE_ACTION)
         if (reading == null) return stop(Halt.UNAVAILABLE)
         if (reading.step != step || reading.id <= maxOf(lastRead, s.observation) ||
-            reading.takenAt !in start..end || reading.takenAt <= (s.confirmedAt ?: s.failedAt))
+            reading.takenAt !in start..end || reading.takenAt <= after)
             return stop(Halt.STALE_READ)
         if (reading.evidence == Evidence.AUTH_REQUIRED) {
-            authAfter = end
             lastRead = reading.id
-            return Decision.WaitForOwner
+            return waitForOwner(s, end)
         }
         if (replan && reading.failedRuleFor != previous) return stop(Halt.UNSAFE)
         val required = if (s.failure == Failure.AUTH) Evidence.AUTHENTICATED else Evidence.CONFIRMED_FAILURE
         if (reading.evidence != required) return stop(Halt.UNKNOWN)
 
-        authAfter = null
+        pending = null
         lastActions = s.actionsUsed
         beforePrevious = previous
         previous = step
