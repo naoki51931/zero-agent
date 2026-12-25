@@ -1,5 +1,7 @@
 package com.zeroagent.app.skill
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 /** One anonymous installation slot. Only the trusted owner can supply evidence. */
 internal class SkillStore(private val owner: Owner, private val disk: Storage) {
     enum class Target { SETTINGS, HELP }
@@ -41,10 +43,15 @@ internal class SkillStore(private val owner: Owner, private val disk: Storage) {
     }
     data class Page(val schema: Int, val revision: Long, val slot: Slot)
 
+    enum class Write { COMMITTED, CONFLICT, FAILED, UNKNOWN }
+
     interface Storage {
+        // CONFLICT proves a version mismatch with no write. FAILED proves no write
+        // for another reason. Any ambiguity requires UNKNOWN and a shared fence.
+        // Never call back into Owner from storage. CAS runs under the owner lock.
         // Shared quarantine survives reopening. Missing/unreadable is never Empty.
         fun read(): Page?
-        fun compareAndSet(expected: Long, next: Page): Boolean
+        fun compareAndSet(expected: Long, next: Page): Write
         fun quarantine()
     }
 
@@ -59,20 +66,44 @@ internal class SkillStore(private val owner: Owner, private val disk: Storage) {
 
     private enum class Decision { NONE, STORED, LIST, DETAIL }
 
-    private fun quarantine(): Decision {
-        disk.quarantine()
+    private val stopped = AtomicBoolean()
+    private val isolationStarted = AtomicBoolean()
+
+    private fun stop(): Decision {
+        stopped.set(true)
         return Decision.NONE
     }
 
     private fun transact(request: Action, learn: Boolean): Decision {
-        val page = try { disk.read() } catch (_: Exception) { null } ?: return quarantine()
+        if (stopped.get()) return Decision.NONE
+        val result = try {
+            evaluate(request, learn)
+        } catch (_: Exception) {
+            // Owner may fail even after the callback committed.
+            stop()
+        }
+        // Publication linearizes at this read. An already issued hint cannot be recalled.
+        if (!stopped.get()) return result
+        // Outside Owner.locked, even if it threw. No retry or local reset.
+        if (isolationStarted.compareAndSet(false, true)) {
+            try {
+                disk.quarantine()
+            } catch (_: Exception) {
+                // Only the instance fence is guaranteed. Manual recovery required.
+            }
+        }
+        return Decision.NONE
+    }
+
+    private fun evaluate(request: Action, learn: Boolean): Decision {
+        val page = disk.read() ?: return stop()
         val slot = page.slot
         if (page.schema != 1 || page.revision !in 0 until Long.MAX_VALUE ||
-            (page.revision == 0L) != (slot == Slot.Empty)) return quarantine()
+            (page.revision == 0L) != (slot == Slot.Empty)) return stop()
         if (slot == Slot.Retired) return Decision.NONE
 
         return owner.locked { frame ->
-            if (frame == null || !frame.active || frame.action != request) return@locked Decision.NONE
+            if (stopped.get() || frame == null || !frame.active || frame.action != request) return@locked Decision.NONE
             val seen = frame.current
             val key = request.context
             val valid = request.job > 0 && request.generation > 0 && request.operation > 0 &&
@@ -109,16 +140,17 @@ internal class SkillStore(private val owner: Owner, private val disk: Storage) {
     }
 
     private fun commit(page: Page, next: Slot, decision: Decision): Decision {
+        if (stopped.get()) return Decision.NONE
         val updated = page.copy(revision = page.revision + 1, slot = next)
-        return try {
-            when {
-                disk.compareAndSet(page.revision, updated) -> decision
-                next == Slot.Retired -> quarantine()
-                else -> Decision.NONE
-            }
+        val write = try {
+            disk.compareAndSet(page.revision, updated)
         } catch (_: Exception) {
-            // Includes unknown commit outcome. Never retry a write.
-            quarantine()
+            return stop()
+        }
+        return when (write) {
+            Write.COMMITTED -> decision
+            Write.CONFLICT -> if (next == Slot.Retired) stop() else Decision.NONE
+            Write.FAILED, Write.UNKNOWN -> stop()
         }
     }
 }

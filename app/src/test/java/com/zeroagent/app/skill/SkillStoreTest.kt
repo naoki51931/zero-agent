@@ -18,7 +18,12 @@ class SkillStoreTest {
         current = after.copy(id = 3, tick = 101), independent = null, now = 101)
 
     private class Source(var frame: Frame) : Owner {
-        @Synchronized override fun <T> locked(block: (Frame?) -> T) = block(frame)
+        var before = {}
+        var after = {}
+        @Synchronized override fun <T> locked(block: (Frame?) -> T): T {
+            before()
+            return block(frame).also { after() }
+        }
         @Synchronized fun cancel() { frame = frame.copy(active = false) }
     }
 
@@ -36,16 +41,27 @@ class SkillStoreTest {
             onRead()
             return snapshot
         }
-        @Synchronized override fun compareAndSet(expected: Long, next: Page): Boolean {
-            if (isolated || conflict || expected != page.revision) return false
+        @Synchronized override fun compareAndSet(expected: Long, next: Page): Write {
+            writes++
+            if (isolated) return Write.FAILED
+            if (conflict || expected != page.revision) return Write.CONFLICT
+            if (failure == Write.FAILED) return Write.FAILED
             page = next
             if (uncertain) {
                 isolated = true
                 error("unknown")
             }
-            return true
+            return failure ?: Write.COMMITTED
         }
-        @Synchronized override fun quarantine() { isolated = true }
+        var failure: Write? = null
+        var writes = 0
+        var quarantines = 0
+        var onIsolation = {}
+        override fun quarantine() {
+            quarantines++
+            onIsolation()
+            synchronized(this) { isolated = true }
+        }
     }
 
     private val source = Source(learned)
@@ -200,5 +216,147 @@ class SkillStoreTest {
             val workers = List(2) { async { if (learning) save(fake) else hint(fake = fake) != null } }
             assertEquals(1, workers.count { it.get(5, TimeUnit.SECONDS) })
         }
+    }
+    private val fresh = lookup.copy(action = lookup.action.copy(before = 4, observedAt = 102),
+        current = after.copy(id = 4, tick = 102), now = 102)
+
+    private fun assertStopped(writes: Int) {
+        source.frame = fresh
+        disk.failure = null
+        disk.unreadable = false
+        disk.onRead = { fail("stopped instance read storage") }
+        assertNull(store.suggest(fresh.action))
+        source.frame = learned
+        assertFalse(store.learn(action))
+        assertEquals(writes, disk.writes)
+        assertEquals(1, disk.quarantines)
+    }
+
+    @Test fun committedButUnknownLearningCannotBecomeAHint() {
+        disk.failure = Write.UNKNOWN
+        assertFalse(store.learn(action))
+        assertEquals(1L, disk.page.revision)
+        assertStopped(1)
+        assertNull(hint(fresh, disk.reopen()))
+    }
+
+    @Test fun failedCandidateWriteCannotReuseOldSuccess() {
+        assertTrue(store.learn(action))
+        source.frame = lookup
+        disk.failure = Write.FAILED
+        assertNull(store.suggest(lookup.action))
+        assertEquals(1L, disk.page.revision)
+        assertStopped(2)
+        assertNull(hint(fresh, disk.reopen()))
+    }
+
+    @Test fun isolationFailureStillStopsThisInstance() {
+        assertTrue(store.learn(action))
+        source.frame = lookup
+        disk.unreadable = true
+        disk.onIsolation = { error("fence unavailable") }
+        assertNull(store.suggest(lookup.action))
+        assertStopped(1)
+        assertFalse(disk.isolated)
+        // Negative control: a copy without a shared fence cannot detect the fault.
+        assertEquals(Hint.READ_LIST, hint(fresh, disk.reopen()))
+    }
+
+    @Test fun ownerFailureBeforeOrAfterCommit() {
+        for (afterCommit in listOf(false, true)) {
+            val fake = Fake()
+            val owner = Source(lookup)
+            val subject = SkillStore(owner, fake)
+            assertTrue(save(fake))
+            if (afterCommit) owner.after = { error("after") } else owner.before = { error("before") }
+            assertNull(subject.suggest(lookup.action))
+            assertEquals(if (afterCommit) 2L else 1L, fake.page.revision)
+            owner.before = {}
+            owner.after = {}
+            owner.frame = fresh
+            assertNull(subject.suggest(fresh.action))
+            assertEquals(1, fake.quarantines)
+            assertNull(hint(fresh, fake.reopen()))
+        }
+    }
+
+    @Test fun onlyOrdinaryConflictAllowsContinuedUse() {
+        disk.conflict = true
+        assertFalse(store.learn(action))
+        disk.conflict = false
+        assertTrue(store.learn(action))
+        source.frame = lookup
+        disk.conflict = true
+        assertNull(store.suggest(lookup.action))
+        assertEquals(3, disk.writes)
+        assertEquals(0, disk.quarantines)
+        disk.conflict = false
+        source.frame = fresh
+        assertEquals(Hint.READ_LIST, store.suggest(fresh.action))
+        assertEquals(2L, disk.page.revision)
+    }
+
+    @Test fun retirementNeverRetriesEvenWithBrokenIsolation() {
+        for (write in listOf(Write.CONFLICT, Write.FAILED, Write.UNKNOWN)) {
+            val fake = Fake()
+            assertTrue(save(fake))
+            val owner = Source(lookup.copy(contradicted = true))
+            val subject = SkillStore(owner, fake)
+            fake.conflict = write == Write.CONFLICT
+            fake.failure = write
+            fake.onIsolation = { error("broken") }
+            assertNull(subject.suggest(lookup.action))
+            owner.frame = fresh
+            fake.conflict = false
+            fake.failure = null
+            assertNull(subject.suggest(fresh.action))
+            assertEquals(2, fake.writes)
+            assertEquals(1, fake.quarantines)
+        }
+    }
+
+    @Test fun concurrentFaultSuppressesCommittedButUnpublishedHint() {
+        assertTrue(store.learn(action))
+        source.frame = lookup
+        val committed = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        source.after = {
+            committed.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        val pending = async { store.suggest(lookup.action) }
+        assertTrue(committed.await(5, TimeUnit.SECONDS))
+        disk.unreadable = true
+        disk.onIsolation = { error("broken") }
+        try {
+            assertNull(async { store.suggest(lookup.action) }.get(5, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+        }
+        assertNull(pending.get(5, TimeUnit.SECONDS))
+        assertEquals(2L, disk.page.revision)
+        assertStopped(2)
+    }
+
+    @Test fun blockedQuarantineHoldsNeitherOwnerNorAdmission() {
+        assertTrue(store.learn(action))
+        source.frame = lookup
+        disk.failure = Write.FAILED
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        disk.onIsolation = {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        val pending = async { store.suggest(lookup.action) }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        try {
+            async { source.cancel() }.get(5, TimeUnit.SECONDS)
+            assertNull(async { store.suggest(lookup.action) }.get(5, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+        }
+        assertNull(pending.get(5, TimeUnit.SECONDS))
+        assertStopped(2)
     }
 }
