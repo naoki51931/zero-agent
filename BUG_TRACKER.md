@@ -117,3 +117,10 @@
 - [ ] T10：公開管理（未調査）
 
 - D10 部分対応（設定のみ、基準 33a5be5）。旧出力部分のJVM模擬で直列化失敗を注入。open時に切り詰める架空の出力で3→0バイト、変更後はopen 0回・3バイト一致。#217 / #223 の取消・調査DB準備・表示、#226 の企画保存とは設定保存の呼出経路が共通。今回は呼出側を変更しない。ZIP組立、書込み中断、実SAFは未解決。
+
+### X07 投稿URL（冒頭の未調査を更新、部分修正・実機未確認）
+- 基準 main e7eb819b572b4f5e1f90a8a352cd909d0e6c0e1c、Android Build 50315069409 成功。#99/#101 統合済み。#107/#244/#247/#283 は参照のみ。
+- ChromeAssistService.xCollectVerified は結果画面を前後確認し、XAccessibilityCollector.collectVerified → XPostRecordEvidence.fromCard/status → deduplicate → PopularPostMemory.saveVerified を使用。画像側も collectImageAnchors が同じ fromCard を使用。旧 mapNotNull が不正候補だけを落とし、有効候補を残した。修正後は疑わしい行を拒否にだけ使い、未確認の子カードでは親画像の所属も継承しない。
+- 旧→新の合成カードで正常採用16/16→16/16、誤拒否0→0、異常67件の誤採用43→0（不正20種×前後2順＋query/fragment内3件）。不正単独20件、別ID・別作者の両順4件は元から保留。単独URI試験は正常8・異常23。ローカルJUnit 4.13.2、Kotlin 2.0.21 で既存本文・いいね・同一観測重複・矛盾等5件と画像6件は両版合格、新規3件中旧2失敗→新全合格。
+- scripts/x07 でAndroid型だけを代替し実関数を呼出。架空の混在カードは収集/アンカー/一時JSON追加が各1→0、隣同士のURLと件数は各0維持。修正後の正常は各1、再保存は追加更新0。親内の混在・不正単独の子画像は各1→0。実AndroidのUriや画面、サービス、投稿実在は未検証。
+- app/src/main の参照検索で部分一致の collect、XPostExtractor.script/parseJson、save/saveAll の外部呼出なし（parseLikes は旧collectのみ）。300文字切落しは旧saveのみ。isPublicStatusUrl の末尾判定は saveVerified 内の既存JSON読込にも残るが、新規URLの決定には使わない。読込条件の変更は再保存時に既存行を消し得るため保留。自由文中の引用境界、未知の難読化、既存データの正当性は未解決。#270/#268 継続。
