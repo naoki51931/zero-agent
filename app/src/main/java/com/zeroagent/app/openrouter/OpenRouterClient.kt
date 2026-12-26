@@ -2,36 +2,44 @@ package com.zeroagent.app.openrouter
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
+import com.zeroagent.app.requestCompletion
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
 data class OpenRouterModel(val id: String, val name: String)
 
 class OpenRouterClient {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false).build()
 
     suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
-        val builder = Request.Builder()
-            .url("https://openrouter.ai/api/v1/models")
-            .header("Accept", "application/json")
-            .header("X-Title", "Zero Agent Android")
-        if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${apiKey.trim()}")
-        client.newCall(builder.build()).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("モデル一覧取得失敗 HTTP ${response.code}: $text")
-            val root = JSONObject(text)
-            val data = root.optJSONArray("data") ?: error("OpenRouterのモデル一覧レスポンスを解析できませんでした")
-            buildList {
-                for (i in 0 until data.length()) {
-                    val item = data.optJSONObject(i) ?: continue
-                    val id = item.optString("id").trim()
-                    if (id.isNotBlank()) add(OpenRouterModel(id, item.optString("name", id)))
-                }
-            }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+        try {
+            val builder = Request.Builder()
+                .url("https://openrouter.ai/api/v1/models")
+                .header("Accept", "application/json")
+                .header("X-Title", "Zero Agent Android")
+            if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${apiKey.trim()}")
+            client.newCall(builder.build()).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) error("モデル一覧取得失敗 HTTP ${response.code}")
+                val root = JSONObject(text)
+                require(!root.has("error"))
+                val data = root.optJSONArray("data") ?: error("OpenRouterのモデル一覧レスポンスを解析できませんでした")
+                buildList {
+                    for (i in 0 until data.length()) {
+                        val item = data.optJSONObject(i) ?: continue
+                        val id = item.optString("id").trim()
+                        if (id.isNotBlank()) add(OpenRouterModel(id, item.optString("name", id)))
+                    }
+                }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error("OpenRouterのモデル一覧を取得できませんでした")
         }
     }
 
@@ -47,24 +55,9 @@ class OpenRouterClient {
             Planning loop: OBSERVE -> PLAN -> POLICY CHECK -> ACT -> MEASURE -> LEARN -> OBSERVE.
             Respond in Japanese. Begin with 「企画の理解」, then give a concrete actionable plan and distinguish AI actions, connector actions and Human Takeover.
         """.trimIndent()
-        val body = JSONObject()
-            .put("model", model)
-            .put("reasoning", JSONObject().put("effort", reasoningEffort))
-            .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", system))
-                .put(JSONObject().put("role", "user").put("content", "ZERO AGENTで達成したい目的: $objective")))
-            .toString()
-        val request = Request.Builder()
-            .url("https://openrouter.ai/api/v1/chat/completions")
-            .header("Authorization", "Bearer ${apiKey.trim()}")
-            .header("Content-Type", "application/json")
-            .header("X-Title", "Zero Agent Android")
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()
-        client.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("OpenRouter HTTP ${response.code}: $text")
-            JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-        }
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", system))
+            .put(JSONObject().put("role", "user").put("content", "ZERO AGENTで達成したい目的: $objective"))
+        requestCompletion(apiKey, model, messages, JSONObject().put("effort", reasoningEffort))
     }
 }

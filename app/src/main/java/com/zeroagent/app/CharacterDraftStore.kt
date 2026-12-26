@@ -6,10 +6,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 
 /** A local staging queue. No automated public posting or unverified SeaArt API calls. */
@@ -80,15 +76,9 @@ object CharacterDraftPlanner {
                 "Return ONLY a JSON object with keys title (Japanese), rationale (Japanese), lora_hint (a short optional LoRA style/category suggestion, not an invented model ID), " +
                 "prompt (English detailed anime illustration prompt), negative_prompt (English), caption (Japanese). " +
                 "Make two original adult characters with identical faces when relevant. Observations: " + input.toString()
-            val payload = JSONObject().put("model", settings.get("model")).put("messages",
+            val raw = requestCompletion(settings.get("apiKey"), settings.get("model"),
                 JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
-            val request = Request.Builder().url("https://openrouter.ai/api/v1/chat/completions")
-                .header("Authorization", "Bearer " + settings.get("apiKey").trim())
-                .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-            OkHttpClient().newCall(request).execute().use { response ->
-                require(response.isSuccessful) { "OpenRouter HTTP " + response.code }
-                val raw = JSONObject(response.body?.string().orEmpty()).getJSONArray("choices")
-                    .getJSONObject(0).getJSONObject("message").getString("content")
+            try {
                 val start = raw.indexOf('{'); val end = raw.lastIndexOf('}')
                 require(start >= 0 && end > start) { "AIの提案を読み取れません" }
                 val draft = JSONObject(raw.substring(start, end + 1))
@@ -97,6 +87,8 @@ object CharacterDraftPlanner {
                 draft.put("seaart_lora", "")
                 draft.put("source_count", candidates.size).put("source_type", "unverified_x_image_likes")
                 draft
+            } catch (_: org.json.JSONException) {
+                error("AIの提案形式が不正です")
             }
         }
 }

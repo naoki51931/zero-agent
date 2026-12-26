@@ -118,7 +118,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var autoCapture by remember { mutableStateOf(true) }
-    var visionEnabled by remember { mutableStateOf(true) }
+    var visionEnabled by remember { mutableStateOf(false) }
     var visionResult by remember { mutableStateOf("") }
     var memoryNotes by remember { mutableStateOf(visualMemory.list()) }
     var memoryQuery by remember { mutableStateOf("") }
@@ -137,7 +137,6 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
     var lastCapturedUrl by remember { mutableStateOf("") }
     var guideVisible by remember { mutableStateOf(true) }
     var autoRun by remember { mutableStateOf(false) }
-    var autoStarted by remember { mutableStateOf(false) }
     var autoLog by remember { mutableStateOf("") }
     suspend fun evaluate(web: WebView, script: String): String =
         suspendCancellableCoroutine { continuation ->
@@ -250,7 +249,6 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
 
     fun moveToStep(stepIndex: Int) {
         autoRun = false
-        autoStarted = true
         val destination = destinationForStep(steps.getOrElse(stepIndex) { "" }) ?: return
         val currentHost = Uri.parse(webView?.url ?: lastWebsiteUrl).host.orEmpty()
         val targetHost = Uri.parse(destination).host.orEmpty()
@@ -311,10 +309,6 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                             if (pageUrl != null) {
                                 input = pageUrl
                                 proposal = null
-                                if (!autoStarted && pageUrl.startsWith("https://") && apiKey.isNotBlank() && model.isNotBlank()) {
-                                    autoStarted = true
-                                    autoRun = true
-                                }
                                 if (Uri.parse(pageUrl).host != "accounts.google.com" && pageUrl.startsWith("https://")) lastWebsiteUrl = pageUrl
                                 if (autoCapture && pageUrl.startsWith("https://") && pageUrl != lastCapturedUrl) {
                                     val host = Uri.parse(pageUrl).host.orEmpty()
@@ -442,7 +436,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                     enabled = apiKey.isNotBlank() && model.isNotBlank(),
                     onClick = { autoRun = !autoRun; if (autoRun) autoLog = "画面を観測して調査を開始します" },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text(if (autoRun) "自動調査を停止" else "この工程を自動調査（最大5ページ）") }
+                ) { Text(if (autoRun) "自動調査を停止" else "画面テキストをAIに送って自動調査（最大5ページ）") }
                 if (autoLog.isNotBlank()) Text(autoLog, style = MaterialTheme.typography.bodySmall)
 
                 OutlinedButton(

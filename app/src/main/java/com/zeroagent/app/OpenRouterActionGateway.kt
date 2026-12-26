@@ -1,5 +1,7 @@
 package com.zeroagent.app
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CancellationException
@@ -24,16 +26,18 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
         private val modelPattern = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._:~+-]{0,120}$")
     }
 
-    suspend fun complete(apiKey: String, model: String, messages: JSONArray): Outcome {
+    suspend fun complete(apiKey: String, model: String, messages: JSONArray, reasoning: JSONObject? = null): Outcome {
         val key = apiKey.trim()
         val selectedModel = model.trim()
         if (key.isBlank() || key.length > 512 || key.any { it.code !in 33..126 } ||
             !modelPattern.matches(selectedModel) || messages.length() !in 1..20) {
             return Outcome.Failed(Failure.CONFIGURATION)
         }
-        val payload = JSONObject().put("model", selectedModel).put("messages", messages).toString()
+        val body = JSONObject().put("model", selectedModel).put("messages", messages)
+        if (reasoning != null) body.put("reasoning", reasoning)
+        currentCoroutineContext().ensureActive()
         val reply = try {
-            transport.send(key, payload)
+            transport.send(key, body.toString())
         } catch (e: CancellationException) {
             throw e
         } catch (_: SocketTimeoutException) {
@@ -41,24 +45,29 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
         } catch (_: IOException) {
             return Outcome.Failed(Failure.TRANSPORT)
         }
+        currentCoroutineContext().ensureActive()
         return when (reply.code) {
             401, 403 -> Outcome.Failed(Failure.AUTHORIZATION)
             429 -> Outcome.Failed(Failure.RATE_LIMITED)
             !in 200..299 -> Outcome.Failed(Failure.HTTP)
-            else -> parse(reply)
+            else -> parse(reply, selectedModel)
         }
     }
 
-    private fun parse(reply: Reply): Outcome {
+    private fun parse(reply: Reply, selectedModel: String): Outcome {
         if (reply.oversized || reply.body.length > MAX_RESPONSE_BYTES)
             return Outcome.Failed(Failure.OVERSIZED)
         return try {
-            val choices = JSONObject(reply.body).optJSONArray("choices")
+            val root = JSONObject(reply.body)
+            if (root.has("error") || (root.has("model") && root.opt("model") != selectedModel))
+                return Outcome.Failed(Failure.INVALID_RESPONSE)
+            val choices = root.optJSONArray("choices")
             val choice = choices?.takeIf { it.length() == 1 }?.optJSONObject(0)
                 ?: return Outcome.Failed(Failure.INVALID_RESPONSE)
+            if (choice.has("error")) return Outcome.Failed(Failure.INVALID_RESPONSE)
             when (choice.opt("finish_reason")) {
                 "length" -> return Outcome.Failed(Failure.TRUNCATED)
-                "stop", null, JSONObject.NULL -> Unit
+                "stop" -> Unit
                 else -> return Outcome.Failed(Failure.UNSUPPORTED_FINISH)
             }
             val message = choice.optJSONObject("message") ?: return Outcome.Failed(Failure.INVALID_RESPONSE)
@@ -69,4 +78,13 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
             Outcome.Failed(Failure.INVALID_RESPONSE)
         }
     }
+}
+
+internal val completionGateway = OpenRouterActionGateway(OkHttpOpenRouterActionTransport())
+
+internal suspend fun requestCompletion(
+    key: String, model: String, messages: JSONArray, reasoning: JSONObject? = null
+): String = when (val result = completionGateway.complete(key, model, messages, reasoning)) {
+    is OpenRouterActionGateway.Outcome.Content -> result.value
+    is OpenRouterActionGateway.Outcome.Failed -> error("OpenRouterを停止しました（${result.reason}）。自動再送しません")
 }

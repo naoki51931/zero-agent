@@ -5,10 +5,6 @@ import android.net.Uri
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -36,8 +32,9 @@ class ResearchVisionReviewer(private val context: Context) {
         val raw = request(key, model, uri, prompt, 3500).trim()
         val start = raw.indexOf('[')
         val end = raw.lastIndexOf(']')
-        require(start >= 0 && end > start) { "画像AIの返答にJSON配列がありません: " + raw.take(120) }
-        val json = JSONArray(raw.substring(start, end + 1))
+        require(start >= 0 && end > start) { "画像AIの返答にJSON配列がありません" }
+        val json = try { JSONArray(raw.substring(start, end + 1)) }
+        catch (_: org.json.JSONException) { error("画像AIの返答形式が不正です") }
         val safe = JSONArray()
         for (i in 0 until minOf(json.length(), 8)) {
             val item = json.optJSONObject(i) ?: continue
@@ -75,17 +72,7 @@ class ResearchVisionReviewer(private val context: Context) {
                 .put(JSONObject().put("type", "text").put("text", instruction))
                 .put(JSONObject().put("type", "image_url")
                     .put("image_url", JSONObject().put("url", image)))
-            val payload = JSONObject().put("model", model).put("messages",
-                JSONArray().put(JSONObject().put("role", "user").put("content", parts)))
-            val request = Request.Builder()
-                .url("https://openrouter.ai/api/v1/chat/completions")
-                .header("Authorization", "Bearer " + key.trim())
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            OkHttpClient().newCall(request).execute().use { response ->
-                require(response.isSuccessful) { "OpenRouter HTTP " + response.code + ": " + response.body?.string().orEmpty().take(160) }
-                JSONObject(response.body?.string().orEmpty()).getJSONArray("choices")
-                    .getJSONObject(0).getJSONObject("message").getString("content").take(limit)
-            }
+            requestCompletion(key, model,
+                JSONArray().put(JSONObject().put("role", "user").put("content", parts))).take(limit)
         }
 }
