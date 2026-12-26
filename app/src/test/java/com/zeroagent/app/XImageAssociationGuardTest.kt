@@ -45,4 +45,16 @@ class XImageAssociationGuardTest {
         assertNull(XImageAssociationGuard.mediaHash("https://pbs.twimg.com.evil.example/media/Example_123"))
         assertNull(XImageAssociationGuard.mediaHash("https://pbs.twimg.com/other/Example_123"))
     }
+
+    @Test fun uncertainOwnerCannotLinkOrHideCollisionsOrFrameChanges() {
+        val uncertain = anchor.copy(ownerVerified = false)
+        val other = anchor.copy(mediaHash = "b".repeat(64), media = Box(60, 110, 920, 200))
+        val mixed = frame.copy(anchors = listOf(uncertain, other))
+        assertEquals(listOf(other), associate(mixed, mixed))
+        assertEquals(emptyList<Anchor>(), associate(mixed, frame.copy(anchors = listOf(other))))
+        for (peer in listOf(other.copy(mediaHash = anchor.mediaHash), other.copy(media = anchor.media))) {
+            val collision = mixed.copy(anchors = listOf(uncertain, peer))
+            assertEquals(emptyList<Anchor>(), associate(collision, collision))
+        }
+    }
 }
