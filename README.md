@@ -101,3 +101,36 @@ gradle :app:assembleDebug
 
 ### D10 設定バックアップの出力準備
 暗号化済みJSONの文字列化とUTF-8変換を保存先を開く前に完了する。JVM模擬4件で準備失敗時の既存バイト保持、正常出力、開けない場合、close失敗を確認。実機・SAFは未確認。保存先を開いた後の保護や同名置換の安全性は保証しない。
+
+### T09 / E02 / E05　読取の単一失効境界（独立draft）
+
+基準 main e7eb819b572b4f5e1f90a8a352cd909d0e6c0e1c。push Build 50315069409・Smoke 50315069436 成功。以下は固定SHAを読み取った接続設計。各PRのコードは取り込まず、実クラス間の結合もしていない。追加は com.zeroagent.app の ReadSession.kt と ReadSessionTest.kt の偽Feed・Judge。既定OFF、ChromeAssistService.xSearchObservation、XSearchEvidence、操作経路は不変。スマホ単体方針を維持。
+
+|参照と実型・関数（パスは app/src/main/java/com/zeroagent/app/ 以下）|統合時に置換する箇所|残す責務・同一参照の寿命|
+|---|---|---|
+|#275 8a4c25c6065e96b096611be854258df0e26405b8 core/AgentCore.kt Start.job は String、Request.generation/requestId/operationId は Long|start/accept が発行した Request を信頼境界で外部台帳の正Long job と結ぶ。operationId は初期0、POLICY遷移で直前の requestId を使う。未発行なら保留。文字列の数値化・独自採番なし|snapshot() の現行 Request 参照と Source/Bound の応答元照合、制御・期限・状態遷移はCore側。新要求で旧対応を破棄|
+|#279 33d61597815729f112b6c2d89232f33b70c44b42 observation/ObservationProvider.kt begin/current、Screen.job/generation/window/version、Node.target|Job・ObservationId は参照、Request は種別enum。数値requestと混同せず台帳の一要求に対応付け、epoch は別途供給。Ticket(id,issuer,phase,scope,issuedAt) は観測用|同じJobと観測ID、検証された同じTargetを論理欄として一組だけ保持。欄・窓・版の変更で失効。Regionや表示一致から再構成しない。FakeOwner は試験側|
+|#285 f4f0f45901d95810d04247048fe1fb63c30b127d XReadAdapter.kt Grant.claim/live/finish/revoke、Owner.grant/current、compare/inspect|Grantと独自時計を廃し、compare の起動を ReadSession.run に一本化。Ticket/Capture/Field の再生成をやめ、同じPairing・first/second・fieldを渡す。Owner.current の時刻と現行性は Source.current/clock に集約|Scope.query の検証と要求への固定、Frameの前面・同意等、snapshotの上限、destination/isBlocked/classify と Comparison はAdapter側。今の inspect は第一判定後に第二を読む。結合時は第一の安全検証を残し、二値の最終比較を判定ポート内へ移す。第一での短絡回数は再計測|
+|#286 067dfbc9f23c11c54eeefa330ce8252825029b41 XTreeSource.kt Owner.reserve/active/sample/commit/revoke、read、Frame<C,F>|別Ownerを廃し、予約と順序はrun、走査途中のactive/sampleも同じ予約に束縛した検査へ移す。commit は取得完了のみ。C は当該Capture、F は同じ論理欄。Frameを再発行・再包装して権限にしない|Root.attest、Stamp.matches/sameScreen、Scan.collect/snapshot、Permit/Completedの構築制限、機密確認・完全走査・全解放をSourceに残す。取得ごとの異なる来歴参照と解放成功を検証し、独立した不変値だけを比較まで保持。解放済みrootや第一Frameは後段の許可証にならない|
+|#283 5bf673de0bc0079c8743ee31291e1206940e5099 INTEGRATION_AUDIT.md|最初の比較範囲を検索結果見出しに限定|既存判定と比較する計画のみ。入力・収集・保存なし|
+
+信頼する発行口だけが Issuer を保持する。外部台帳が一度だけ許した開始で replace(scope)、停止・取消・同意撤回・世代/窓/版/欄変更時は stop または replace で、同じスロットの旧予約を同時に消す。無効値でも旧票を残さない。Reader側から発行・任意結果の確定はできない。READY → FIRST → SECOND → JUDGING → 記録と失効を一つのロックで順序付ける。旧finallyは自分の参照だけを片付ける。lastCommit は最後の確定履歴で現行権限ではない。停止は処理中の外部呼出を待たず、戻り後は必要な解放を除き進めない。外部呼出の直前検査と実際の呼出は不可分ではない。
+
+Feed は期待captureを引数で受けず、別途用意した順序・Scope参照・欄・来歴・完全性を返す。解放成功後の照合と単一時計（start以上、expires未満、非減少、第二完了のみ厳密増加）を試す。Proof は偽供給者の申告。正しい来歴・虚偽のない完全性・同一時計の物理的保証、通知なしABA、複数Issuerによる同じ台帳値の再発行防止、process死・永続化・停止不能I/Oは未証明。供給者は変更を見せる前に同じ所有者で原子的に失効させる必要がある。
+
+#### 隔離JVM実測（Kotlin 2.0.21、JUnit 4.13.2、ReadSessionTest 9件）
+
+split は取得側と判定側が別々に現行性を認める誤接続の模擬。既存PRの試験実行でも実画面の再分類でもない。日英・空結果等は記号化し、危険ラベルの判定結果や走査失敗を偽入力にした。回数は acquire / Judge / clock の順。
+
+|期待データ|分離模擬の誤拒否・誤採用、回数|共通所有者の誤拒否・誤採用、回数|
+|---|---|---|
+|#285相当 正常13・保留67|0/13・0/67、150/48/288|0/13・0/67、150/48/288|
+|#286相当 正常6・保留8|0/6・0/8、20/6/38|0/6・0/8、20/6/38|
+|追加 live/consent 各1|誤採用0/2、4/0/6|誤採用0/2、4/0/6|
+|境界7条件|誤採用7/7、14/7/35|誤採用0/7、10/2/17|
+|取得側停止先行100回|採用100、200/100/500|採用0、200/100/500|
+|確定先行100回|採用100、200/100/500|記録保持100、200/100/500|
+
+#285の5群は13+14+20+27+8で82。台帳80に合わせるため本試験では27の末尾2つを別計上。境界7条件は分離失効、同値Scope、別発行者、通知ありABA、別欄、第一後のjob交換、最終時計逆行。通知を欠くABAは新側でも1/1誤採用。第一完了2に対する第二1〜5（期限5）は保留・保留・採用・採用・保留。正常2〜4で同一tickの誤拒否1/3を維持し、時刻補正・待機・再取得なし。参照Build 51895928861、51908437325 は各固定HEADで成功。今回の個別実測とは別。
+
+次は承認後、一つの独立draft統合枝で台帳と同一参照の束縛 → #286の走査と解放 → #285の判定 → 実クラスで短絡・停止・同一tick・旧判定との差を再測定。mainマージ、サービス接続、正式公開は含めない。
