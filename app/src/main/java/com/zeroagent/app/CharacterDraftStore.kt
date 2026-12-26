@@ -85,7 +85,7 @@ object CharacterDraftPlanner {
             val request = Request.Builder().url("https://openrouter.ai/api/v1/chat/completions")
                 .header("Authorization", "Bearer " + settings.get("apiKey").trim())
                 .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-            OkHttpClient().newCall(request).execute().use { response ->
+            OkHttpClient.Builder().withRestoreGuard().build().newCall(request).execute().use { response ->
                 require(response.isSuccessful) { "OpenRouter HTTP " + response.code }
                 val raw = JSONObject(response.body?.string().orEmpty()).getJSONArray("choices")
                     .getJSONObject(0).getJSONObject("message").getString("content")

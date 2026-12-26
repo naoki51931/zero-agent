@@ -14,8 +14,10 @@ class LocalSettings(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
-    private companion object {
-        val gate = RestoreGate()
+    internal companion object {
+        private val gate = RestoreGate()
+        val restoreState = gate.state
+        val operationsBlocked get() = gate.unknown
     }
 
     val restoreUnknown get() = gate.unknown
@@ -46,6 +48,7 @@ class LocalSettings(context: Context) {
 
     /** Persist the guard before issuing a non-idempotent external UI action. */
     fun putAllDurably(vararg values: Pair<String, String>): Boolean = synchronized(gate) {
+        if (!gate.permitsWrite(values.map { it.first })) return@synchronized false
         gate.changed()
         val edit = prefs.edit()
         values.forEach { (name, value) -> edit.putString(name, value) }
@@ -53,6 +56,7 @@ class LocalSettings(context: Context) {
     }
 
     fun put(name: String, value: String) = synchronized(gate) {
+        if (!gate.permitsWrite(listOf(name))) return@synchronized
         gate.changed()
         prefs.edit().putString(name, value).apply()
     }

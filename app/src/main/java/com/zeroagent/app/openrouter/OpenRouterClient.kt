@@ -1,5 +1,6 @@
 package com.zeroagent.app.openrouter
 
+import com.zeroagent.app.withRestoreGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -12,7 +13,7 @@ import org.json.JSONObject
 data class OpenRouterModel(val id: String, val name: String)
 
 class OpenRouterClient {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder().withRestoreGuard().build()
 
     suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
         val builder = Request.Builder()

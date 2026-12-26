@@ -13,7 +13,7 @@ import org.json.JSONObject
 data class BrowserAction(val type: String, val selector: String, val value: String, val explanation: String)
 
 object BrowserAgent {
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder().withRestoreGuard().build()
     private val actionGateway = OpenRouterActionGateway(OkHttpOpenRouterActionTransport())
     private val goalVerifier = OpenRouterGoalVerifier(actionGateway)
 

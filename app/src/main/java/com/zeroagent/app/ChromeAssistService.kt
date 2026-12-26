@@ -276,7 +276,7 @@ class ChromeAssistService : AccessibilityService() {
                         try {
                             val buffer = result.hardwareBuffer
                             try {
-                                if (!continuation.isActive || !xResearchActive || token != xResearchToken ||
+                                if (!continuation.isActive || !xResearchActive || LocalSettings.operationsBlocked || token != xResearchToken ||
                                     xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
                                     if (continuation.isActive) continuation.resume(null)
                                     return
@@ -366,7 +366,7 @@ class ChromeAssistService : AccessibilityService() {
         xEvidenceLabels(query).isNotEmpty()
 
     private fun startXResearch() {
-        if (xResearchActive) return
+        if (xResearchActive || LocalSettings.operationsBlocked) return
         val log = try { XResearchLog(this) } catch (e: Exception) {
             message?.text = "ログ保存に失敗: " + e.message.orEmpty().take(120)
             return
@@ -402,7 +402,7 @@ class ChromeAssistService : AccessibilityService() {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
                 val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
-                    xResearchActive && token == xResearchToken
+                    xResearchActive && token == xResearchToken && !LocalSettings.operationsBlocked
                 }
                 if (prepared == XSearchNavigation.Outcome.CANCELLED) break
                 log.record("search_navigation", "index=$queryIndex; outcome=" + prepared.name)
@@ -413,15 +413,15 @@ class ChromeAssistService : AccessibilityService() {
                     memory.record("x.com", query, "search-tab", "", "", "failed", "検索画面への復帰に失敗")
                     break
                 }
-                if (!xResearchActive || token != xResearchToken) break
+                if (!xResearchActive || LocalSettings.operationsBlocked || token != xResearchToken) break
                 var filled = false
                 for (attempt in 1..3) {
-                    if (!xResearchActive || token != xResearchToken) break
+                    if (!xResearchActive || LocalSettings.operationsBlocked || token != xResearchToken) break
                     if (xFillSearch(query)) { filled = true; break }
                     log.record("search_input_retry", "attempt=$attempt")
                     delay(500L * attempt)
                 }
-                if (!xResearchActive || token != xResearchToken) break
+                if (!xResearchActive || LocalSettings.operationsBlocked || token != xResearchToken) break
                 if (!filled) {
                     log.record("research_stopped", "search_input_missing")
                     message?.text = "検索欄を手動で開いてから再実行してください"
@@ -431,7 +431,7 @@ class ChromeAssistService : AccessibilityService() {
                 memory.record("x.com", query, "search-input", "", "input requested", "unknown", "入力操作を受理。確定直前に表示内容を再確認")
                 message?.text = "検索を自動確定しています"
                 delay(500)
-                if (!xResearchActive || token != xResearchToken) break
+                if (!xResearchActive || LocalSettings.operationsBlocked || token != xResearchToken) break
                 // Refuse to mistake a previous result surface for a new search.
                 if (xResultDestination(query) != XSearchEvidence.Destination.UNCONFIRMED || !xSubmitSearch(query)) {
                     incomplete = true
@@ -442,7 +442,7 @@ class ChromeAssistService : AccessibilityService() {
                     break
                 }
                 val observed = XResultRecovery.observe(
-                    isActive = { xResearchActive && token == xResearchToken },
+                    isActive = { xResearchActive && token == xResearchToken && !LocalSettings.operationsBlocked },
                     pause = { delay(it) },
                     signal = { xSearchObservation(query) }
                 )
@@ -471,7 +471,7 @@ class ChromeAssistService : AccessibilityService() {
                 }
                 log.record("search_results_verified", "index=$queryIndex")
                 for (page in 1..5) {
-                    if (!xResearchActive || token != xResearchToken) break
+                    if (!xResearchActive || LocalSettings.operationsBlocked || token != xResearchToken) break
                     if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
                         incomplete = true
                         log.record("research_stopped", "result_surface_changed; page=$page")
@@ -488,6 +488,7 @@ class ChromeAssistService : AccessibilityService() {
                         incomplete = true
                         log.record("capture_unavailable", "page=" + page + "; screenshot failed or timed out")
                     }
+                    if (LocalSettings.operationsBlocked) break
                     if (!xResearchActive || token != xResearchToken ||
                         xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
                         // Drop only the screenshot created by this interrupted collection.
@@ -522,6 +523,7 @@ class ChromeAssistService : AccessibilityService() {
                                     message?.text = "X画像のAI関連性を判定中: $query"
                                     val (verdict, reason) = ResearchVisionReviewer(this@ChromeAssistService)
                                         .reviewVerdict(key, model, goal, query, screenshot)
+                                    if (settings.restoreUnknown) break
                                     researchEvidenceStore.saveScreenReview(screenshot, verdict, reason)
                                     log?.record("vision_result", verdict)
                                     // Same explicit opt-in setting governs cloud image extraction.
@@ -530,6 +532,7 @@ class ChromeAssistService : AccessibilityService() {
                                             ResearchVisionReviewer(this@ChromeAssistService)
                                                 .extractLikes(key, model, query, screenshot)
                                         }
+                                        if (settings.restoreUnknown) break
                                         if (likes == null) {
                                             log?.record("image_likes_timeout", "page=" + page)
                                         } else {
@@ -537,15 +540,17 @@ class ChromeAssistService : AccessibilityService() {
                                             log?.record("image_likes_saved", "page=" + page + "; count=" + added)
                                         }
                                     } catch (e: Exception) {
-                                        log?.record("image_likes_error", e.javaClass.simpleName)
+                                        if (settings.restoreUnknown) break
+                                        log?.record("image_likes_error")
                                     }
                                     message?.text = "X画像AI判定: $verdict（投稿単位の検証は未完了）"
                                 }
                             } catch (e: Exception) {
-                                log?.record("vision_error", e.javaClass.simpleName)
+                                if (settings.restoreUnknown) break
+                                log?.record("vision_error")
                                 researchEvidenceStore.saveScreenReview(screenshot, "screen_error",
-                                    e.message.orEmpty().take(200))
-                                message?.text = "X画像AI判定失敗: " + e.message.orEmpty().take(90)
+                                    "画像判定を中止しました")
+                                message?.text = "X画像AI判定を中止しました"
                             }
                         }
                         memory.record("x.com", query, "screenshot", "", screenshot, "unknown",
@@ -556,7 +561,7 @@ class ChromeAssistService : AccessibilityService() {
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
                     if (page < 5) {
-                        if (!xResearchActive || token != xResearchToken ||
+                        if (!xResearchActive || LocalSettings.operationsBlocked || token != xResearchToken ||
                             xResultDestination(query) != XSearchEvidence.Destination.RESULTS) break
                         val scrolled = scrollXResults()
                         log?.record("scroll", "page=" + page + "; success=" + scrolled)
@@ -570,7 +575,7 @@ class ChromeAssistService : AccessibilityService() {
                     }
                 }
                 }
-                if (xResearchActive && token == xResearchToken) {
+                if (xResearchActive && token == xResearchToken && !LocalSettings.operationsBlocked) {
                     message?.text = if (capturedScreens > 0 && !incomplete) {
                          "調査未完了（画面証拠は保存済み・画像内容は未検証）: " + xResearchMemory.summaryAll(terms)
                     } else {
@@ -660,7 +665,7 @@ class ChromeAssistService : AccessibilityService() {
         val auto = Button(this).apply {
             text = "AIで連続操作（最大50回）"
             setOnClickListener {
-                if (autoRunning) return@setOnClickListener
+                if (autoRunning || LocalSettings.operationsBlocked) return@setOnClickListener
                 val settings = LocalSettings(this@ChromeAssistService)
                 runKey = settings.get("apiKey")
                 runModel = settings.get("model")
@@ -955,6 +960,7 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     private fun analyze(automatic: Boolean = false, token: Int = runToken) {
+        if (LocalSettings.operationsBlocked) { autoRunning = false; return }
         if (pending) return
         proposedAction = null
         proposedIndex = null
@@ -1023,17 +1029,17 @@ class ChromeAssistService : AccessibilityService() {
                 // whether a click succeeded or the screen fingerprint changed.
                 if (automatic && BrowserAgent.verifyGoal(runKey, runModel, goal,
                         "URL: ${currentUrl ?: "unknown"}; visible controls: ${inventory}")) {
-                    if (autoRunning && token == runToken) {
+                    if (!settings.restoreUnknown && autoRunning && token == runToken) {
                         autoRunning = false
                         message?.text = "現在の画面から目標達成を確認しました。連続操作を終了します"
                     }
                     return@launch
                 }
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (settings.restoreUnknown || (automatic && (!autoRunning || token != runToken))) return@launch
                 val action = BrowserAgent.suggest(if (automatic) runKey else key, if (automatic) runModel else model,
                     "目標: $goal。Chrome画面の候補から安全なクリックまたは入力欄への入力を一つ選んでください。入力が必要な場合は目標に明示された一般的な検索語だけを使ってください。",
                     pageContext)
-                if (automatic && (!autoRunning || token != runToken)) return@launch
+                if (settings.restoreUnknown || (automatic && (!autoRunning || token != runToken))) return@launch
                 val index = Regex("""\[data-za-id="([0-9]+)"\]""")
                     .matchEntire(action.selector)?.groupValues?.get(1)?.toIntOrNull()
                 if (action.type == "none") {
@@ -1090,8 +1096,13 @@ class ChromeAssistService : AccessibilityService() {
                         }
                     }
                 } else { message?.text = "安全に操作できる候補はありません"; if (automatic) autoRunning = false }
-            } catch (e: Exception) { if (!automatic || token == runToken) message?.text = "解析エラー: ${e.message?.take(120)}"; if (automatic) autoRunning = false }
-            finally { pending = false }
+            } catch (_: Exception) {
+                if (!automatic || token == runToken) message?.text = "解析を中止しました"
+                if (automatic) autoRunning = false
+            } finally {
+                if (settings.restoreUnknown) autoRunning = false
+                pending = false
+            }
         }
     }
 
@@ -1290,6 +1301,7 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     private fun clickApproved(automatic: Boolean = false): Boolean {
+        if (LocalSettings.operationsBlocked) return false
         val index = proposedIndex ?: return false
         val action = proposedAction ?: return false
         proposedIndex = null

@@ -5,8 +5,11 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import com.google.gson.stream.JsonWriter
 import java.nio.ByteBuffer
 import java.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal object BackupV1 {
     private val plan = setOf("lastPlan", "lastPlanTitle", "planFollowupDraft")
@@ -24,6 +27,53 @@ internal object BackupV1 {
             out.write(buffer, 0, count)
         }
         out.toByteArray()
+    }
+
+    // Count escaped UTF-8 bytes, not UTF-16 characters. Abort before expanding
+    // an oversized value into a complete JSON string or encrypting it.
+    private fun json(max: Int, write: JsonWriter.() -> Unit): ByteArray {
+        val output = object : ByteArrayOutputStream() {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                require(length <= max - size())
+                super.write(bytes, offset, length)
+            }
+
+            override fun write(byte: Int) {
+                require(size() < max)
+                super.write(byte)
+            }
+        }
+        JsonWriter(output.writer(Charsets.UTF_8)).use {
+            it.beginObject()
+            it.write()
+            it.endObject()
+        }
+        return output.toByteArray()
+    }
+
+    fun payload(screen: Map<String, String>): ByteArray {
+        require(screen.size in 1..names.size && names.containsAll(screen.keys))
+        val bytes = json(limit / 4 * 3 - 16) {
+            for ((key, value) in screen) {
+                require(value.length <= limit && Charsets.UTF_8.newEncoder().canEncode(value))
+                name(key).value(value)
+            }
+        }
+        require(settings(bytes, emptyMap()) == screen)
+        return bytes
+    }
+
+    fun encode(salt: ByteArray, iv: ByteArray, encrypted: ByteArray): ByteArray {
+        require(salt.size == 16 && iv.size == 12 && encrypted.size in 16..(limit / 4 * 3))
+        val base64 = Base64.getEncoder()
+        return json(limit) {
+            name("format").value("zero-agent-settings-v1")
+            name("kdf").value("PBKDF2WithHmacSHA256")
+            name("iterations").value(iterations.toLong())
+            name("salt").value(base64.encodeToString(salt))
+            name("iv").value(base64.encodeToString(iv))
+            name("data").value(base64.encodeToString(encrypted))
+        }
     }
 
     private fun fields(bytes: ByteArray, allowed: Set<String>): Map<String, String> {
@@ -76,11 +126,11 @@ internal object BackupV1 {
         if ("provider" in patch || "model" in patch) {
             val provider = merged["provider"] ?: "OpenAI"
             val model = merged["model"].orEmpty()
-            require(provider in listOf("OpenAI", "Gemini", "Claude", "Grok", "その他"))
+            require(provider in listOf("", "OpenAI", "Gemini", "Claude", "Grok", "その他"))
             require(model.isEmpty() || provider == providerFor(model))
         }
-        patch["mode"]?.let { require(it in listOf("AGENT", "HUMAN", "HYBRID")) }
-        patch["reasoning"]?.let { require(it in listOf("low", "medium", "high")) }
+        patch["mode"]?.let { require(it in listOf("", "AGENT", "HUMAN", "HYBRID")) }
+        patch["reasoning"]?.let { require(it in listOf("", "low", "medium", "high")) }
         return patch
     }
 
@@ -98,18 +148,22 @@ internal class RestoreUnknown : Exception()
 internal class RestoreGate {
     var revision = 0L
         private set
-    @Volatile var unknown = false
-        private set
+    private val blocked = MutableStateFlow(false)
+    val state = blocked.asStateFlow()
+    val unknown get() = blocked.value
+
+    // Never split a durable batch. Reservations and stop records use separate keys.
+    fun permitsWrite(keys: Iterable<String>) = !unknown || keys.none { it in BackupV1.names }
 
     fun changed() { revision++ }
 
     fun commit(expected: Long, write: () -> Boolean) {
         check(!unknown && expected == revision)
         changed()
-        unknown = true
+        blocked.value = true
         try {
             if (!write()) throw RestoreUnknown()
-            unknown = false
+            blocked.value = false
         } catch (_: Exception) {
             throw RestoreUnknown()
         }

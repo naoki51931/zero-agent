@@ -73,7 +73,8 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var address by remember { mutableStateOf(wallet.getReceiveAddress() ?: "未作成") }
     var balance by remember { mutableLongStateOf(wallet.getBalanceSats()) }
     var backupPassword by remember { mutableStateOf("") }
-    val unknownMessage = "設定の保存結果が不明です。自動保存と復元を停止しました。再起動後に設定を確認してください"
+    val unknownMessage = "設定の保存結果が不明です。設定変更・復元・新規AI操作を停止しました。再起動後に設定を確認してください"
+    val blocked by LocalSettings.restoreState.collectAsState()
     var backupMessage by remember { mutableStateOf(if (settings.restoreUnknown) unknownMessage else "") }
     var backupBusy by remember { mutableStateOf(false) }
     var cancelledRestore by remember { mutableStateOf(false) }
@@ -144,16 +145,18 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val chooseVisionScreenshot = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null && !visionReviewBusy) {
+        if (uri != null && !visionReviewBusy && !backupBusy && !settings.restoreUnknown) {
             visionReviewBusy = true
             visionReviewStatus = "画像をAIで確認中（選択した画像はOpenRouterに送信されます）"
             scope.launch {
                 try {
-                    visionReviewStatus = ResearchVisionReviewer(context).review(
+                    val request = screenValues()
+                    val verdict = ResearchVisionReviewer(context).review(
                         apiKey, model, objective, visionQuery, uri.toString())
-                    visionReviewStatus = "画面単位のAI参考判定（投稿の検証済み扱いにはしません）: " + visionReviewStatus
+                    if (settings.restoreUnknown || request != screenValues()) return@launch
+                    visionReviewStatus = "画面単位のAI参考判定（投稿の検証済み扱いにはしません）: " + verdict
                 } catch (e: Exception) {
-                    visionReviewStatus = "画像AI判定失敗: " + (e.message ?: "不明なエラー")
+                    visionReviewStatus = "画像AI判定を中止しました"
                 } finally { visionReviewBusy = false }
             }
         }
@@ -259,7 +262,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
         }
     }
     fun pickBackup(export: Boolean) {
-        if (backupBusy || planning || settings.restoreUnknown) return
+        if (backupBusy || planning || visionReviewBusy || settings.restoreUnknown) return
         startBackup()
         try {
             if (export) exportBackup.launch("zero-agent-settings.json")
@@ -271,15 +274,22 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
     suspend fun loadModels() {
+        if (settings.restoreUnknown) return
+        val requestedKey = apiKey
         status = "MODELS LOADING"
         modelLoadMessage = "OpenRouterからモデル一覧を取得中…"
         try {
-            val loaded = openRouter.fetchModels(apiKey)
+            val loaded = openRouter.fetchModels(requestedKey)
+            if (settings.restoreUnknown || requestedKey != apiKey) {
+                status = "READY"
+                modelLoadMessage = "モデル一覧を再取得してください"
+                return
+            }
             models = loaded
             modelLoadMessage = "${loaded.size}件のモデルを取得しました"
             status = "READY"
         } catch (e: Exception) {
-            modelLoadMessage = e.message ?: "モデル取得エラー"
+            modelLoadMessage = "モデル取得を中止しました"
             status = "FAILED"
         }
     }
@@ -291,10 +301,11 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val filteredModels = models.filter { BackupV1.providerFor(it.id) == provider }
 
     MaterialTheme {
-        if (browserOpen && guideSteps.isNotEmpty()) {
+        if (!blocked && browserOpen && guideSteps.isNotEmpty()) {
             GuidedBrowser(guideSteps, apiKey, model, objective) { browserOpen = false }
         } else Scaffold { padding ->
             Column(Modifier.padding(padding).padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (blocked) Text(unknownMessage)
                 Text("ZERO AGENT", style = MaterialTheme.typography.headlineLarge)
                 Text("調査キーワードDB バックアップ", style = MaterialTheme.typography.titleMedium)
                 Button(onClick = { exportArchive.launch("zero-agent-research-full.zip") },
@@ -325,7 +336,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 OutlinedTextField(value = visionQuery, onValueChange = { visionQuery = it.take(80) },
                     label = { Text("画像判定する検索キーワード") }, modifier = Modifier.fillMaxWidth())
                 Button(onClick = { chooseVisionScreenshot.launch(arrayOf("image/png")) },
-                    enabled = !visionReviewBusy && apiKey.isNotBlank() && model.isNotBlank() && visionQuery.isNotBlank(),
+                    enabled = !blocked && !backupBusy && !visionReviewBusy && apiKey.isNotBlank() && model.isNotBlank() && visionQuery.isNotBlank(),
                     modifier = Modifier.fillMaxWidth()) { Text("画像を選んでAI関連性判定（外部送信）") }
                 Text("選択したPNG画像はOpenRouterの選択モデルへ送信されます。費用が発生する場合があります。画面の関連性判定のみで、投稿URLやいいね数は未検証です。")
                 if (visionReviewStatus.isNotBlank()) Text(visionReviewStatus)
@@ -334,9 +345,9 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("Creator Agent: $status")
                 Text("操作モード: $mode")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { mode = "AGENT" }) { Text("AI") }
-                    Button(onClick = { mode = "HUMAN"; status = "HUMAN CONTROL" }) { Text("人間") }
-                    Button(onClick = { mode = "HYBRID"; status = "READY" }) { Text("HYBRID") }
+                    Button(enabled = !blocked, onClick = { mode = "AGENT" }) { Text("AI") }
+                    Button(enabled = !blocked, onClick = { mode = "HUMAN"; status = "HUMAN CONTROL" }) { Text("人間") }
+                    Button(enabled = !blocked, onClick = { mode = "HYBRID"; status = "READY" }) { Text("HYBRID") }
                 }
                 HorizontalDivider()
                 Text("Bitcoin TESTNET", style = MaterialTheme.typography.titleLarge)
@@ -346,8 +357,8 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("※ Testnet専用。実BTCは送らないでください。")
                 HorizontalDivider()
                 Text("OpenRouter AI", style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(enabled = !blocked, value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Button(enabled = !blocked && !backupBusy && status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (status == "MODELS LOADING") "取得中…" else "最新モデル一覧を再取得")
                 }
                 Text(modelLoadMessage, style = MaterialTheme.typography.bodySmall)
@@ -355,26 +366,48 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
                     OutlinedTextField(value = provider, onValueChange = {}, readOnly = true, label = { Text("AI系統") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
-                        providers.forEach { p -> DropdownMenuItem(text = { Text(p) }, onClick = { provider = p; model = ""; providerMenu = false }) }
+                        providers.forEach { p -> DropdownMenuItem(enabled = !blocked, text = { Text(p) }, onClick = { provider = p; model = ""; providerMenu = false }) }
                     }
                 }
 
                 ExposedDropdownMenuBox(expanded = modelMenu, onExpandedChange = { if (filteredModels.isNotEmpty()) modelMenu = !modelMenu }) {
                     OutlinedTextField(value = model.ifBlank { if (models.isEmpty()) "モデル一覧を取得中" else if (filteredModels.isEmpty()) "該当モデルなし" else "モデルを選択" }, onValueChange = {}, readOnly = true, label = { Text("モデル (${filteredModels.size})") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modelMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                        filteredModels.forEach { m -> DropdownMenuItem(text = { Text("${m.name}\n${m.id}") }, onClick = { model = m.id; modelMenu = false }) }
+                        filteredModels.forEach { m -> DropdownMenuItem(enabled = !blocked, text = { Text("${m.name}\n${m.id}") }, onClick = { model = m.id; modelMenu = false }) }
                     }
                 }
 
                 ExposedDropdownMenuBox(expanded = reasoningMenu, onExpandedChange = { reasoningMenu = !reasoningMenu }) {
                     OutlinedTextField(value = reasoning, onValueChange = {}, readOnly = true, label = { Text("思考レベル") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(reasoningMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
-                    ExposedDropdownMenu(expanded = reasoningMenu, onDismissRequest = { reasoningMenu = false }) { reasoningOptions.forEach { r -> DropdownMenuItem(text = { Text(r) }, onClick = { reasoning = r; reasoningMenu = false }) } }
+                    ExposedDropdownMenu(expanded = reasoningMenu, onDismissRequest = { reasoningMenu = false }) { reasoningOptions.forEach { r -> DropdownMenuItem(enabled = !blocked, text = { Text(r) }, onClick = { reasoning = r; reasoningMenu = false }) } }
                 }
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
-                OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
-                Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = !backupBusy && !planning && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
+                OutlinedTextField(enabled = !blocked, value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
+                Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = !blocked && !backupBusy && !planning && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
                     planning = true
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } finally { planning = false } }
+                    val request = screenValues()
+                    scope.launch {
+                        status = "PLANNING"
+                        try {
+                            if (settings.restoreUnknown || request != screenValues()) return@launch
+                            val plan = openRouter.createPlan(apiKey, model, objective, reasoning)
+                            if (settings.restoreUnknown || request != screenValues()) return@launch
+                            result = plan
+                            planTitle = titleFromPlan(plan, objective)
+                            followupAnswer = ""
+                            guideSteps = stepsFromPlan(plan)
+                            planExpanded = true
+                            status = "PLAN READY"
+                            guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"
+                            browserOpen = true
+                        } catch (_: Exception) {
+                            guideMessage = "企画生成を中止しました"
+                            status = "FAILED"
+                        } finally {
+                            if (status == "PLANNING") status = "READY"
+                            planning = false
+                        }
+                    }
                 }) { Text("企画生成・拡散案を作る") }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
@@ -388,12 +421,12 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Text(result)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.length >= 12,
+                                enabled = !blocked && !backupBusy && !planning && !visionReviewBusy && backupPassword.length >= 12,
                                 onClick = { pickBackup(true) },
                                 modifier = Modifier.weight(1f)
                             ) { Text("企画を保存") }
                             OutlinedButton(
-                                enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.isNotEmpty(),
+                                enabled = !blocked && !backupBusy && !planning && !visionReviewBusy && backupPassword.isNotEmpty(),
                                 onClick = { pickBackup(false) },
                                 modifier = Modifier.weight(1f)
                             ) { Text("企画を読み込み") }
@@ -403,6 +436,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Text("AIからの質問に回答", style = MaterialTheme.typography.titleMedium)
                         Text("上の企画で聞かれた内容を入力し、回答を反映した企画を再生成できます。")
                         OutlinedTextField(
+                            enabled = !blocked,
                             value = followupAnswer,
                             onValueChange = { followupAnswer = it },
                             label = { Text("回答・追加指示") },
@@ -412,18 +446,21 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            enabled = followupAnswer.isNotBlank() && !backupBusy && !planning && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
+                            enabled = !blocked && followupAnswer.isNotBlank() && !backupBusy && !planning && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
                             onClick = {
                                 val answer = followupAnswer.trim()
                                 planning = true
+                                val request = screenValues()
                                 val previousPlan = result.take(6000)
                                 scope.launch {
                                     status = "PLANNING"
                                     try {
+                                        if (settings.restoreUnknown || request != screenValues()) return@launch
                                         val refinedGoal = objective + "\n\n前回の企画・AIの質問:\n" + previousPlan +
                                             "\n\nユーザーからの回答・追加指示:\n" + answer +
                                             "\n\n上記の回答を踏まえて、具体的な次のアクションを含む更新版企画を作成してください。"
                                         val updated = openRouter.createPlan(apiKey, model, refinedGoal, reasoning)
+                                        if (settings.restoreUnknown || request != screenValues()) return@launch
                                         result = updated
                                         planTitle = titleFromPlan(updated, objective)
                                         guideSteps = stepsFromPlan(updated)
@@ -432,16 +469,17 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                                         status = "PLAN READY"
                                         browserOpen = true
                                     } catch (e: Exception) {
-                                        guideMessage = "回答の送信に失敗: ${e.message ?: "不明なエラー"}"
+                                        guideMessage = "回答の送信を中止しました"
                                         status = "FAILED"
                                     } finally {
+                                        if (status == "PLANNING") status = "READY"
                                         planning = false
                                     }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("回答を送って企画を更新") }
-                        Button(onClick = { browserOpen = true }, enabled = guideSteps.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = { browserOpen = true }, enabled = !blocked && !backupBusy && guideSteps.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                             Text("この企画をアプリ内ブラウザで進める")
                         }
                     }
@@ -459,12 +497,12 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 Button(
-                    enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.length >= 12,
+                    enabled = !blocked && !backupBusy && !planning && !visionReviewBusy && backupPassword.length >= 12,
                     onClick = { pickBackup(true) },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("外部ファイルに暗号化保存") }
                 OutlinedButton(
-                    enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.isNotEmpty(),
+                    enabled = !blocked && !backupBusy && !planning && !visionReviewBusy && backupPassword.isNotEmpty(),
                     onClick = { pickBackup(false) },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("外部ファイルから復元") }

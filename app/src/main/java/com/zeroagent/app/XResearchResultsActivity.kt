@@ -73,7 +73,7 @@ class XResearchResultsActivity : Activity() {
                 store.exportJson().optJSONArray("records")
             }
             val settings = LocalSettings(this)
-            val configured = settings.get("apiKey").isNotBlank() && settings.get("model").isNotBlank()
+            val configured = !settings.restoreUnknown && settings.get("apiKey").isNotBlank() && settings.get("model").isNotBlank()
             val enabled = settings.get("autoVisionReview") == "true"
             if (!configured || !enabled) {
                 body.addView(text("画像解析を実行するには、OpenRouter APIキー・画像対応モデル・画像AI解析の許可を設定してください。" +
@@ -106,12 +106,14 @@ class XResearchResultsActivity : Activity() {
                             return@launch
                         }
                         for ((index, row) in targets.withIndex()) {
+                            if (settings.restoreUnknown) return@launch
                             status.text = "画像解析中: " + (index + 1) + "/" + targets.size +
                                 "、抽出 " + saved + " 件、失敗 " + errors + " 件"
                             try {
                                 val items = ResearchVisionReviewer(this@XResearchResultsActivity).extractLikes(
                                     settings.get("apiKey"), settings.get("model"),
                                     row.optString("query"), row.optString("screenshot_uri"))
+                                if (settings.restoreUnknown) return@launch
                                 if (items.length() == 0) empty++
                                 saved += withContext(Dispatchers.IO) {
                                     ResearchEvidenceStore(this@XResearchResultsActivity).use {
@@ -119,11 +121,12 @@ class XResearchResultsActivity : Activity() {
                                     }
                                 }
                             } catch (e: Exception) {
+                                if (settings.restoreUnknown) return@launch
                                 errors++
-                                status.text = "解析失敗 (" + (index + 1) + "/" + targets.size + "): " +
-                                    e.javaClass.simpleName + " " + e.message.orEmpty().take(120)
+                                status.text = "解析失敗 (" + (index + 1) + "/" + targets.size + ")"
                             }
                         }
+                        if (settings.restoreUnknown) return@launch
                         val result = "画像解析完了: 新規 " + saved + " 件、数値なし " + empty +
                             " 画面、エラー " + errors + " 画面"
                         showResults()

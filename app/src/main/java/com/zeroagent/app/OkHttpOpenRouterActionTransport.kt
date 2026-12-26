@@ -22,6 +22,7 @@ internal class OkHttpOpenRouterActionTransport : OpenRouterActionGateway.Transpo
     private class SendOnce { val sent = AtomicBoolean(false) }
 
     private val client = OkHttpClient.Builder()
+        .withRestoreGuard()
         .callTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .followRedirects(false)
