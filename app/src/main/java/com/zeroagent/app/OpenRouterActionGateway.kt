@@ -8,6 +8,7 @@ import java.util.concurrent.CancellationException
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /** A single OpenRouter completion request. No retry, model fallback, or raw error text. */
 internal class OpenRouterActionGateway(private val transport: Transport) {
@@ -51,15 +52,19 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
             401, 403 -> Outcome.Failed(Failure.AUTHORIZATION)
             429 -> Outcome.Failed(Failure.RATE_LIMITED)
             !in 200..299 -> Outcome.Failed(Failure.HTTP)
-            else -> parse(reply, selectedModel)
+            else -> parse(reply, selectedModel, reasoning != null)
         }
     }
 
-    private fun parse(reply: Reply, selectedModel: String): Outcome {
+    private fun parse(reply: Reply, selectedModel: String, planning: Boolean): Outcome {
         if (reply.oversized || reply.body.length > MAX_RESPONSE_BYTES)
             return Outcome.Failed(Failure.OVERSIZED)
         return try {
-            val root = JSONObject(reply.body)
+            val tokens = JSONTokener(reply.body)
+            val root = JSONObject(tokens)
+            // The plan itself can be free text. Its HTTP envelope must be complete.
+            if (planning && (tokens.nextClean() != '\u0000' || '\u0000' in reply.body))
+                return Outcome.Failed(Failure.INVALID_RESPONSE)
             if (root.has("error") || (root.has("model") && root.opt("model") != selectedModel))
                 return Outcome.Failed(Failure.INVALID_RESPONSE)
             val choices = root.optJSONArray("choices")

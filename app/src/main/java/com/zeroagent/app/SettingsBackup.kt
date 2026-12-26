@@ -56,8 +56,10 @@ object SettingsBackup {
         val decoded = cipher.doFinal(Base64.decode(envelope.getString("data"), Base64.DEFAULT))
         val values = JSONObject(String(decoded, Charsets.UTF_8))
         // Validate all fields before modifying any local setting.
-        val restored = names.filter { values.has(it) }.associateWith { values.getString(it) }
-        restored.forEach { (name, value) -> settings.put(name, value) }
+        val restored = names.filter { values.has(it) }.associateWith { requireNotNull(values.opt(it) as? String) }
+        val planKeys = listOf("lastPlan", "lastPlanTitle", "planFollowupDraft")
+        require(planKeys.none(restored::containsKey) || planKeys.all(restored::containsKey))
+        settings.putBatch(*restored.toList().toTypedArray())
     }
 
     private fun derive(password: String, salt: ByteArray): SecretKeySpec {
