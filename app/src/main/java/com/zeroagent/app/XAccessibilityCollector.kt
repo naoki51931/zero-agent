@@ -1,6 +1,7 @@
 package com.zeroagent.app
 
 import android.view.accessibility.AccessibilityNodeInfo
+import java.security.MessageDigest
 
 /**
  * Conservative collector for public X posts visible in the accessibility tree.
@@ -33,38 +34,93 @@ object XAccessibilityCollector {
         return XPostRecordEvidence.deduplicate(records)
     }
 
+    // Hints can veto ownership, never establish a new post or media identity.
+    private val mediaHint = Regex("""(?i)(?:pbs\.twimg\.com/|(?:https?:)?//\S+/media/)""")
+    private val quoteHint = Regex("""(?i)quote|引用""")
+
+    private val quoteLabels = setOf("引用ポスト", "引用ツイート", "Quote Tweet", "Quote Post")
+
     /** Observes media descendants of one identified card; no pixels or network are read. */
     internal fun collectImageAnchors(root: AccessibilityNodeInfo): List<XImageAssociationGuard.Anchor>? {
         if (root.packageName?.toString() != "com.twitter.android") return null
         val output = mutableListOf<XImageAssociationGuard.Anchor>()
+        val window = root.windowId
+        val records = mutableListOf<XPostRecordEvidence.Record>()
         var seen = 0
         var incomplete = false
         fun box(node: AccessibilityNodeInfo): XImageAssociationGuard.Box {
             val r = android.graphics.Rect().also(node::getBoundsInScreen)
             return XImageAssociationGuard.Box(r.left, r.top, r.right, r.bottom)
         }
-        fun walk(node: AccessibilityNodeInfo, depth: Int, post: String?, card: XImageAssociationGuard.Box?) {
+        fun walk(node: AccessibilityNodeInfo, depth: Int, post: String?, card: XImageAssociationGuard.Box?, ambiguous: Boolean) {
             if (!node.isVisibleToUser || node.isEditable || node.isPassword) return
             if (++seen > 900 || depth > 24) { incomplete = true; return }
+            if (node.packageName?.toString() != "com.twitter.android" || node.windowId != window) {
+                incomplete = true
+                return
+            }
             val description = node.contentDescription?.toString().orEmpty()
             val rawText = node.text?.toString().orEmpty()
             val resource = node.viewIdResourceName.orEmpty()
             val record = XPostRecordEvidence.fromCard(resource, rawText, description)
+            if (record != null) records.add(record)
             val activePost = record?.status?.id ?: post
             val activeCard = if (record == null) card else box(node)
-            if (activePost != null && activeCard != null && node.className?.toString()?.contains("Image", true) == true) {
-                val hashes = description.lineSequence()
-                    .mapNotNull(XImageAssociationGuard::mediaHash).distinct().toList()
-                if (hashes.size == 1) output.add(XImageAssociationGuard.Anchor(activePost, hashes.single(), activeCard, box(node)))
+            val boundary = record == null && activePost != null &&
+                (ambiguous || quoteHint.containsMatchIn(resource.substringAfterLast('/')) ||
+                    (description.lineSequence() + rawText.lineSequence()).any {
+                        it.trim() in quoteLabels ||
+                            XPostRecordEvidence.status(it) != null
+                    })
+            if (activePost != null && activeCard != null &&
+                node.className?.toString()?.contains("Image", true) == true) {
+                // Retain every distinct competitor, including vetoes, within the frame budget.
+                val hashes = linkedSetOf<String>()
+                var mixed = false
+                val lines = sequence {
+                    yieldAll(description.lineSequence())
+                    // Text may add a veto, never establish an image by itself.
+                    if (hashes.isNotEmpty()) yieldAll(rawText.lineSequence())
+                }
+                for (line in lines) {
+                    val hash = XImageAssociationGuard.mediaHash(line)
+                    if (hash != null) {
+                        hashes.add(hash)
+                        if (output.size + hashes.size > XImageAssociationGuard.MAX_ANCHORS) {
+                            incomplete = true
+                            return
+                        }
+                    } else if (mediaHint.containsMatchIn(line)) mixed = true
+                }
+                if (hashes.isNotEmpty()) {
+                    val region = box(node)
+                    for (hash in hashes) {
+                        output.add(XImageAssociationGuard.Anchor(activePost, hash, activeCard, region,
+                            ownerVerified = !boundary && !mixed && hashes.size == 1))
+                    }
+                }
             }
             for (index in 0 until node.childCount) {
+                if (incomplete) return
                 val child = node.getChild(index)
                 if (child == null) { incomplete = true; continue }
-                try { walk(child, depth + 1, activePost, activeCard) } finally { child.recycle() }
+                try { walk(child, depth + 1, activePost, activeCard, boundary) } finally { child.recycle() }
             }
         }
-        walk(root, 0, null, null)
-        return if (incomplete || output.size > 32) null else output
+        walk(root, 0, null, null, false)
+        if (incomplete) return null
+        val verified = XPostRecordEvidence.deduplicate(records).associateBy { it.status.id }
+        val digests = mutableMapOf<String, String>()
+        return output.map { anchor ->
+            val record = verified[anchor.postId]
+            if (record == null) anchor.copy(ownerVerified = false)
+            else anchor.copy(ownerDigest = digests.getOrPut(anchor.postId) {
+                // Canonical URL includes author and ID. Likes may change between observations.
+                val identity = record.status.url + '\u0000' + record.content
+                MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            })
+        }
     }
 
     fun collect(root: AccessibilityNodeInfo): List<PopularPostMemory.Post> {
