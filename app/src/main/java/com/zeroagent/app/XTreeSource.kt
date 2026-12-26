@@ -44,10 +44,24 @@ internal class XTreeSource<C : Any, F : Any>(
         fun attest(): Stamp<C, F>?
     }
 
-    class Frame<C, F>(val stamp: Stamp<C, F>, val tick: Long, val nodes: List<Node>)
+    // Kotlin visibility boundary, not authentication of the supplied tree. Neither the
+    // reservation nor the construction capability ever crosses a provider callback.
+    private class Permit
 
-    /** One pair per grant. current returns null without consent or on stop.
-     * Revoke before any transition (including ABA). Callbacks must be bounded.
+    sealed class Frame<C, F> protected constructor(permit: Any) {
+        init { check(permit is Permit) }
+        abstract val stamp: Stamp<C, F>
+        abstract val tick: Long
+        abstract val nodes: List<Node>
+    }
+
+    private class Completed<C, F>(
+        permit: Permit, override val stamp: Stamp<C, F>, override val tick: Long,
+        override val nodes: List<Node>
+    ) : Frame<C, F>(permit)
+
+    /** One owner per pair. Revoke before any transition, including ABA. current and clock
+     * are sampled without the lock. Neither callback receives a reservation or result.
      */
     class Owner<C : Any, F : Any>(
         private val issued: Stamp<C, F>, private val last: C,
@@ -55,48 +69,74 @@ internal class XTreeSource<C : Any, F : Any>(
         private val clock: () -> Long, private val current: () -> Stamp<C, F>?
     ) {
         private val first = issued.capture
+        private val lock = Any()
         private var next: C? = first
-        private var busy = false
+        private var reservation: Any? = null
         private var time = start
+        private var firstTick = start
 
+        fun revoke() = synchronized(lock) { next = null }
 
-        @Synchronized fun revoke() { next = null }
-
-        @Synchronized internal fun claim(c: C): Boolean {
-            if (busy || c !== next || first === last || start < 0 || expires <= start) return false
-            busy = true
-            return true
+        internal fun reserve(key: Any, c: C): Boolean = synchronized(lock) {
+            if (key !is Permit) return false
+            if (reservation != null || c !== next || first === last || start < 0 || expires <= start) return false
+            reservation = key
+            true
         }
 
-        @Synchronized internal fun checkLive(c: C, proof: Stamp<C, F>? = null): Stamp<C, F> {
-            check(busy && c === next && !Thread.currentThread().isInterrupted)
+        internal fun active(key: Any) {
+            check(!Thread.currentThread().isInterrupted)
+            synchronized(lock) { check(key === reservation && next != null) }
+        }
+
+        internal fun sample(key: Any, c: C, proof: Stamp<C, F>? = null): Stamp<C, F> {
+            active(key)
             val state = checkNotNull(current())
+            check(state.capture === c && state.matches(proof ?: state) && issued.sameScreen(state))
+            active(key)
             val now = clock()
-            check(now >= time && now < expires && c === next && !Thread.currentThread().isInterrupted)
-            time = now
-            check(state.capture === c && state.matches(proof ?: state))
-            check(issued.sameScreen(state))
+            check(!Thread.currentThread().isInterrupted)
+            synchronized(lock) {
+                check(key === reservation && c === next)
+                check(now >= time && now < expires)
+                time = now
+            }
             return state
         }
 
-        @Synchronized internal fun publish(proof: Stamp<C, F>, nodes: List<Node>): Frame<C, F> {
-            checkLive(proof.capture, proof)
-            val frame = Frame(proof, time, nodes)
-            next = if (proof.capture === first) last else null
-            busy = false
-            return frame
+        internal fun commit(key: Any, c: C): Long {
+            check(!Thread.currentThread().isInterrupted)
+            return synchronized(lock) {
+                check(key === reservation && c === next)
+                if (c === first) {
+                    firstTick = time
+                    next = last
+                } else {
+                    check(time > firstTick)
+                    next = null
+                }
+                reservation = null
+                time
+            }
         }
     }
 
     fun read(expected: C, enabled: Boolean = false): Frame<C, F>? {
-        if (!enabled || !owner.claim(expected)) return null
+        if (!enabled) return null
+        val key = Permit()
+        if (!owner.reserve(key, expected)) return null
         var delivered = false
         return try {
-            val state = owner.checkLive(expected)
-            val scan = Scan { owner.checkLive(expected, state) }
+            val state = owner.sample(key, expected)
+            val scan = Scan(key) { owner.sample(key, expected, state) }
             val proof = scan.collect(state)
-            owner.checkLive(expected, proof)
-            owner.publish(proof, scan.snapshot()).also { delivered = true }
+            owner.sample(key, expected, proof)
+            val nodes = scan.snapshot()
+            owner.sample(key, expected, proof)
+            // Linearization point. After commit there are no callbacks, even on delivery.
+            val tick = owner.commit(key, expected)
+            delivered = true
+            Completed(key, proof, tick, nodes)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             null
@@ -107,10 +147,22 @@ internal class XTreeSource<C : Any, F : Any>(
         }
     }
 
-    private inner class Scan(val guard: () -> Unit) {
+    private inner class Scan(val key: Any, val guard: () -> Unit) {
         private val seen = IdentityHashMap<Handle, Boolean>()
         private val handles = ArrayList<Handle>(1024)
         private val values = ArrayList<Node>()
+        private val counts = IntArray(1024)
+        private val visibility = BooleanArray(1024)
+
+        // Recheck after callbacks, including the guard immediately preceding each string.
+        // Atomic safe getters and revocation on same-size substitutions remain provider duties.
+        private fun verify(i: Int) {
+            val node = handles[i]
+            check(node.count == counts[i] && node.visible == visibility[i])
+            check(node.password == false && node.sensitive == false)
+            owner.active(key)
+        }
+
         private var bytes = 1024 * 1024
 
         fun snapshot(): List<Node> = Collections.unmodifiableList(values)
@@ -136,25 +188,30 @@ internal class XTreeSource<C : Any, F : Any>(
                     guard()
                     val node = handles[i]
                     check(node.password == false && node.sensitive == false)
+                    visibility[i] = node.visible
                     guard()
                     val count = node.count
                     check(count in 0..(1024 - handles.size))
                     check(count == 0 || depths[i] < 64)
+                    counts[i] = count
                     repeat(count) {
                         guard()
+                        verify(i)
                         register(checkNotNull(node.child(it)))
                         depths[handles.lastIndex] = depths[i] + 1
                     }
+                    verify(i)
                     i++
                 }
                 // No strings anywhere until the entire tree passes the sensitivity check.
-                for (node in handles) {
+                for (index in handles.indices) {
                     guard()
-                    if (!node.visible) continue
-                    check(node.password == false && node.sensitive == false)
+                    verify(index)
+                    if (!visibility[index]) continue
+                    val node = handles[index]
                     val value = Node(
-                        resourceId = debit { node.resourceId }, text = debit { node.text },
-                        description = debit { node.description }, hint = debit { node.hint },
+                        resourceId = debit(index) { node.resourceId }, text = debit(index) { node.text },
+                        description = debit(index) { node.description }, hint = debit(index) { node.hint },
                         editable = node.editable, focused = node.focused, clickable = node.clickable
                     )
                     check(!XSearchEvidence.isBlocked(listOf(value)))
@@ -162,17 +219,23 @@ internal class XTreeSource<C : Any, F : Any>(
                 }
                 guard()
                 check(proof.matches(checkNotNull(root.attest())))
+                guard()
+                for (index in handles.indices) verify(index)
                 return proof
             } catch (e: InterruptedException) {
                 interrupted = true
                 throw e
             } finally {
+                if (Thread.interrupted()) interrupted = true
                 for (i in handles.indices.reversed()) {
                     try {
                         handles[i].release()
                     } catch (e: Exception) {
                         failed = true
                         if (e is InterruptedException) interrupted = true
+                    } finally {
+                        // Preserve an interrupt even if a later release clears it.
+                        if (Thread.interrupted()) interrupted = true
                     }
                 }
                 if (interrupted) Thread.currentThread().interrupt()
@@ -180,9 +243,11 @@ internal class XTreeSource<C : Any, F : Any>(
             }
         }
 
-        private inline fun debit(read: () -> String): String {
+        private inline fun debit(index: Int, read: () -> String): String {
             guard()
+            verify(index)
             val s = read()
+            verify(index)
             check(s.length <= bytes)
             var i = 0
             while (i < s.length) {
