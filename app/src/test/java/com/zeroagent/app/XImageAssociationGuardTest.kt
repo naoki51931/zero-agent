@@ -57,4 +57,11 @@ class XImageAssociationGuardTest {
             assertEquals(emptyList<Anchor>(), associate(collision, collision))
         }
     }
+
+    @Test fun ownershipEvidenceMustMatchAndIsDiscardedAfterComparison() {
+        val first = frame.copy(anchors = listOf(anchor.copy(ownerDigest = "first")))
+        val second = frame.copy(anchors = listOf(anchor.copy(ownerDigest = "second")))
+        assertEquals(emptyList<Anchor>(), associate(first, second))
+        assertEquals(listOf(anchor), associate(first, first))
+    }
 }

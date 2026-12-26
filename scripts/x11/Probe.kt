@@ -72,4 +72,5 @@ fun main(args:Array<String>){
     println("privacy/release/null/limits/exception/change OK; ABA endpoints accepted")
     println("falseAccept=$fp falseReject=$fn")
     if(args.isEmpty()) check(fp+fn==0)
+    review(args.isNotEmpty())
 }

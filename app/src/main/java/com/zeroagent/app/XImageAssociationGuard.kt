@@ -12,8 +12,12 @@ internal object XImageAssociationGuard {
             other.top >= top && other.right <= right && other.bottom <= bottom
         fun overlaps(other: Box) = left < other.right && right > other.left && top < other.bottom && bottom > other.top
     }
-    data class Anchor(val postId: String, val mediaHash: String, val card: Box, val media: Box,
-                      val ownerVerified: Boolean = true)
+    const val MAX_ANCHORS = 32
+    data class Anchor(
+        val postId: String, val mediaHash: String, val card: Box, val media: Box,
+        val ownerVerified: Boolean = true,
+        private val ownerDigest: String? = null
+    )
     data class Frame(val windowId: Int, val rotation: Int, val viewport: Box, val anchors: List<Anchor>)
 
     fun mediaHash(raw: String): String? = runCatching {
@@ -31,7 +35,7 @@ internal object XImageAssociationGuard {
             before.rotation !in 0..3 || before.rotation != after.rotation || before.viewport != after.viewport ||
             !Box(0, 0, width, height).contains(before.viewport)) return emptyList()
         // A new/missing card is evidence of potential scrolling or UI modifications during capture.
-        if (before.anchors != after.anchors || before.anchors.size > 32) return emptyList()
+        if (before.anchors != after.anchors || before.anchors.size > MAX_ANCHORS) return emptyList()
         val postHashes = before.anchors.groupingBy { it.mediaHash }.eachCount()
         return before.anchors.filter { candidate ->
             // Uncertain regions still count for frame equality, duplicates and overlap.
@@ -39,6 +43,6 @@ internal object XImageAssociationGuard {
                 candidate.mediaHash.matches(Regex("[0-9a-f]{64}")) && postHashes[candidate.mediaHash] == 1 &&
                 before.viewport.contains(candidate.card) && candidate.card.contains(candidate.media) &&
                 before.anchors.none { it !== candidate && it.media.overlaps(candidate.media) }
-        }
+        }.map { it.copy(ownerDigest = null) } // Frame evidence never leaves association.
     }
 }

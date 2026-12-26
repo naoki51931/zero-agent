@@ -1,6 +1,7 @@
 package com.zeroagent.app
 
 import android.view.accessibility.AccessibilityNodeInfo
+import java.security.MessageDigest
 
 /**
  * Conservative collector for public X posts visible in the accessibility tree.
@@ -73,27 +74,53 @@ object XAccessibilityCollector {
                     })
             if (activePost != null && activeCard != null &&
                 node.className?.toString()?.contains("Image", true) == true) {
-                val hashes = description.lineSequence().mapNotNull(XImageAssociationGuard::mediaHash).distinct().toList()
-                val hash = hashes.singleOrNull()
-                if (hash != null) {
-                    // Text can disqualify a description, but cannot supply an anchor.
-                    val mixed = (description.lineSequence() + rawText.lineSequence()).any {
-                        mediaHint.containsMatchIn(it) && XImageAssociationGuard.mediaHash(it) != hash
+                // Retain every distinct competitor, including vetoes, within the frame budget.
+                val hashes = linkedSetOf<String>()
+                var mixed = false
+                val lines = sequence {
+                    yieldAll(description.lineSequence())
+                    // Text may add a veto, never establish an image by itself.
+                    if (hashes.isNotEmpty()) yieldAll(rawText.lineSequence())
+                }
+                for (line in lines) {
+                    val hash = XImageAssociationGuard.mediaHash(line)
+                    if (hash != null) {
+                        hashes.add(hash)
+                        if (output.size + hashes.size > XImageAssociationGuard.MAX_ANCHORS) {
+                            incomplete = true
+                            return
+                        }
+                    } else if (mediaHint.containsMatchIn(line)) mixed = true
+                }
+                if (hashes.isNotEmpty()) {
+                    val region = box(node)
+                    for (hash in hashes) {
+                        output.add(XImageAssociationGuard.Anchor(activePost, hash, activeCard, region,
+                            ownerVerified = !boundary && !mixed && hashes.size == 1))
                     }
-                    output.add(XImageAssociationGuard.Anchor(activePost, hash, activeCard, box(node),
-                        ownerVerified = !boundary && !mixed))
                 }
             }
             for (index in 0 until node.childCount) {
+                if (incomplete) return
                 val child = node.getChild(index)
                 if (child == null) { incomplete = true; continue }
                 try { walk(child, depth + 1, activePost, activeCard, boundary) } finally { child.recycle() }
             }
         }
         walk(root, 0, null, null, false)
-        if (incomplete || output.size > 32) return null
-        val verified = XPostRecordEvidence.deduplicate(records).mapTo(mutableSetOf()) { it.status.id }
-        return output.map { if (it.postId in verified) it else it.copy(ownerVerified = false) }
+        if (incomplete) return null
+        val verified = XPostRecordEvidence.deduplicate(records).associateBy { it.status.id }
+        val digests = mutableMapOf<String, String>()
+        return output.map { anchor ->
+            val record = verified[anchor.postId]
+            if (record == null) anchor.copy(ownerVerified = false)
+            else anchor.copy(ownerDigest = digests.getOrPut(anchor.postId) {
+                // Canonical URL includes author and ID. Likes may change between observations.
+                val identity = record.status.url + '\u0000' + record.content
+                MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            })
+        }
     }
 
     fun collect(root: AccessibilityNodeInfo): List<PopularPostMemory.Post> {
