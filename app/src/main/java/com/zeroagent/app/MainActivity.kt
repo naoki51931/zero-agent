@@ -73,18 +73,41 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var address by remember { mutableStateOf(wallet.getReceiveAddress() ?: "未作成") }
     var balance by remember { mutableLongStateOf(wallet.getBalanceSats()) }
     var backupPassword by remember { mutableStateOf("") }
-    var backupMessage by remember { mutableStateOf("") }
-    fun saveCurrentPlanToSettings() {
-        settings.put("objective", objective)
-        settings.put("lastPlan", result)
-        settings.put("lastPlanTitle", planTitle)
-        settings.put("planFollowupDraft", followupAnswer)
-        settings.put("apiKey", apiKey)
-        settings.put("model", model)
-        settings.put("provider", provider)
-        settings.put("reasoning", reasoning)
-        settings.put("mode", mode)
+    val unknownMessage = "設定の保存結果が不明です。自動保存と復元を停止しました。再起動後に設定を確認してください"
+    var backupMessage by remember { mutableStateOf(if (settings.restoreUnknown) unknownMessage else "") }
+    var backupBusy by remember { mutableStateOf(false) }
+    var cancelledRestore by remember { mutableStateOf(false) }
+    var planning by remember { mutableStateOf(false) }
+    fun screenValues() = mapOf(
+        "apiKey" to apiKey, "objective" to objective, "model" to model,
+        "provider" to provider, "reasoning" to reasoning, "mode" to mode,
+        "lastPlan" to result, "lastPlanTitle" to planTitle, "planFollowupDraft" to followupAnswer
+    )
+    val saved = remember { mutableStateOf(screenValues()) }
+    SideEffect {
+        val now = screenValues()
+        settings.saveChanges(now.filter { (key, value) -> saved.value[key] != value })
+        saved.value = now
     }
+    var pendingRevision by remember { mutableLongStateOf(-1L) }
+    var pendingScreen by remember { mutableStateOf(emptyMap<String, String>()) }
+    var pendingPassword by remember { mutableStateOf("") }
+    fun startBackup() {
+        backupBusy = true
+        cancelledRestore = false
+        backupMessage = ""
+        pendingScreen = screenValues()
+        pendingRevision = settings.revision()
+        pendingPassword = backupPassword
+    }
+    fun finishBackup() {
+        pendingRevision = -1L
+        pendingScreen = emptyMap()
+        pendingPassword = ""
+        backupBusy = false
+    }
+    fun stillCurrent() = backupBusy && !cancelledRestore && !planning && pendingScreen == screenValues() &&
+        pendingPassword == backupPassword && !settings.restoreUnknown
     val researchStore = remember { ResearchQueryStore(context) }
     var researchBackupMessage by remember { mutableStateOf("") }
     val evidenceStore = remember { ResearchEvidenceStore(context) }
@@ -181,37 +204,71 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
         }
     }
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            try {
-                SettingsBackup.export(context, uri, backupPassword, settings)
-                backupMessage = "暗号化バックアップを保存しました"
-            } catch (e: Exception) {
-                backupMessage = "保存失敗: ${e.message ?: "不明なエラー"}"
+        try {
+            backupMessage = when {
+                uri == null -> "保存を取り消しました"
+                !stillCurrent() || pendingRevision != settings.revision() -> "設定が変わったため保存を中止しました"
+                else -> {
+                    SettingsBackup.export(context, uri, backupPassword, settings, pendingScreen)
+                    "暗号化バックアップを保存しました"
+                }
             }
+        } catch (_: Exception) {
+            backupMessage = "保存できませんでした。保存先の内容を確認してください"
+        } finally {
+            finishBackup()
         }
     }
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                SettingsBackup.restore(context, uri, backupPassword, settings)
-                apiKey = settings.get("apiKey")
-                objective = settings.get("objective")
-                model = settings.get("model")
-                provider = settings.get("provider", "OpenAI")
-                reasoning = settings.get("reasoning", "high")
-                mode = settings.get("mode", "HYBRID")
-                result = settings.get("lastPlan", "")
-                planTitle = settings.get("lastPlanTitle", "")
-                followupAnswer = settings.get("planFollowupDraft", "")
-                guideSteps = if (result.isNotBlank()) stepsFromPlan(result) else emptyList()
-                planExpanded = result.isNotBlank()
-                backupMessage = "復元しました。モデル一覧は必要に応じて再取得してください"
-            } catch (e: Exception) {
-                backupMessage = "復元失敗（パスワード・ファイルを確認）: ${e.message ?: "不明なエラー"}"
+        if (uri == null || !stillCurrent()) {
+            backupMessage = "復元を中止しました"
+            finishBackup()
+        } else {
+            scope.launch {
+                try {
+                    backupMessage = "復元内容を確認中…"
+                    val patch = SettingsBackup.restore(context, uri, pendingPassword, settings, pendingRevision) {
+                        stillCurrent()
+                    }
+                    saved.value = pendingScreen + patch
+                    patch["apiKey"]?.let { apiKey = it }
+                    patch["objective"]?.let { objective = it }
+                    patch["model"]?.let { model = it }
+                    patch["provider"]?.let { provider = it }
+                    patch["reasoning"]?.let { reasoning = it }
+                    patch["mode"]?.let { mode = it }
+                    patch["lastPlanTitle"]?.let { planTitle = it }
+                    patch["planFollowupDraft"]?.let { followupAnswer = it }
+                    patch["lastPlan"]?.let {
+                        result = it
+                        guideSteps = if (it.isNotBlank()) stepsFromPlan(it) else emptyList()
+                        planExpanded = it.isNotBlank()
+                    }
+                    backupMessage = "復元しました。モデル一覧は必要に応じて再取得してください"
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    backupMessage = "復元を中止しました"
+                    throw cancelled
+                } catch (_: Exception) {
+                    backupMessage = if (settings.restoreUnknown) unknownMessage
+                        else if (cancelledRestore) "復元を取り消しました"
+                        else "復元を中止しました。設定変更・パスワード・ファイルを確認してください"
+                } finally {
+                    finishBackup()
+                }
             }
         }
     }
-
+    fun pickBackup(export: Boolean) {
+        if (backupBusy || planning || settings.restoreUnknown) return
+        startBackup()
+        try {
+            if (export) exportBackup.launch("zero-agent-settings.json")
+            else importBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
+        } catch (_: Exception) {
+            finishBackup()
+            backupMessage = "ファイル選択を開始できませんでした"
+        }
+    }
 
     suspend fun loadModels() {
         status = "MODELS LOADING"
@@ -227,28 +284,11 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
         }
     }
 
-    // Persist selections immediately; restore them on the next app launch.
-    LaunchedEffect(mode) { settings.put("mode", mode) }
-    LaunchedEffect(apiKey) { settings.put("apiKey", apiKey) }
-    LaunchedEffect(provider) { settings.put("provider", provider) }
-    LaunchedEffect(model) { settings.put("model", model) }
-    LaunchedEffect(reasoning) { settings.put("reasoning", reasoning) }
-    LaunchedEffect(objective) { settings.put("objective", objective) }
-    LaunchedEffect(result) { settings.put("lastPlan", result) }
-    LaunchedEffect(planTitle) { settings.put("lastPlanTitle", planTitle) }
-    LaunchedEffect(followupAnswer) { settings.put("planFollowupDraft", followupAnswer) }
     LaunchedEffect(Unit) { if (result.isNotBlank()) guideSteps = stepsFromPlan(result) }
 
     LaunchedEffect(Unit) { loadModels() }
 
-    fun matchesProvider(id: String): Boolean = when (provider) {
-        "OpenAI" -> id.startsWith("openai/")
-        "Gemini" -> id.startsWith("google/") && id.contains("gemini", true)
-        "Claude" -> id.startsWith("anthropic/") && id.contains("claude", true)
-        "Grok" -> (id.startsWith("x-ai/") || id.startsWith("xai/")) && id.contains("grok", true)
-        else -> !id.startsWith("openai/") && !(id.startsWith("google/") && id.contains("gemini", true)) && !(id.startsWith("anthropic/") && id.contains("claude", true)) && !((id.startsWith("x-ai/") || id.startsWith("xai/")) && id.contains("grok", true))
-    }
-    val filteredModels = models.filter { matchesProvider(it.id) }
+    val filteredModels = models.filter { BackupV1.providerFor(it.id) == provider }
 
     MaterialTheme {
         if (browserOpen && guideSteps.isNotEmpty()) {
@@ -332,8 +372,9 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 }
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
-                Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
-                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } }
+                Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = !backupBusy && !planning && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {
+                    planning = true
+                    scope.launch { status = "PLANNING"; try { result = openRouter.createPlan(apiKey, model, objective, reasoning); planTitle = titleFromPlan(result, objective); guideSteps = stepsFromPlan(result); planExpanded = true; status = "PLAN READY"; guideMessage = "企画が完成したため、ブラウザを開いてページ移動・スクリーンショットを自動実行します"; browserOpen = true } catch (e: Exception) { result = e.message ?: "エラー"; status = "FAILED" } finally { planning = false } }
                 }) { Text("企画生成・拡散案を作る") }
                 if (result.isNotBlank()) {
                     ElevatedCard(onClick = { planExpanded = !planExpanded }, modifier = Modifier.fillMaxWidth()) {
@@ -347,16 +388,13 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                         Text(result)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                enabled = backupPassword.length >= 12,
-                                onClick = {
-                                    saveCurrentPlanToSettings()
-                                    exportBackup.launch("zero-agent-settings.json")
-                                },
+                                enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.length >= 12,
+                                onClick = { pickBackup(true) },
                                 modifier = Modifier.weight(1f)
                             ) { Text("企画を保存") }
                             OutlinedButton(
-                                enabled = backupPassword.isNotEmpty(),
-                                onClick = { importBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                                enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.isNotEmpty(),
+                                onClick = { pickBackup(false) },
                                 modifier = Modifier.weight(1f)
                             ) { Text("企画を読み込み") }
                         }
@@ -374,9 +412,10 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            enabled = followupAnswer.isNotBlank() && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
+                            enabled = followupAnswer.isNotBlank() && !backupBusy && !planning && status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(),
                             onClick = {
                                 val answer = followupAnswer.trim()
+                                planning = true
                                 val previousPlan = result.take(6000)
                                 scope.launch {
                                     status = "PLANNING"
@@ -395,6 +434,8 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                                     } catch (e: Exception) {
                                         guideMessage = "回答の送信に失敗: ${e.message ?: "不明なエラー"}"
                                         status = "FAILED"
+                                    } finally {
+                                        planning = false
                                     }
                                 }
                             },
@@ -418,16 +459,22 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 Button(
-                    enabled = backupPassword.length >= 12,
-                    onClick = { saveCurrentPlanToSettings(); exportBackup.launch("zero-agent-settings.json") },
+                    enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.length >= 12,
+                    onClick = { pickBackup(true) },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("外部ファイルに暗号化保存") }
                 OutlinedButton(
-                    enabled = backupPassword.isNotEmpty(),
-                    onClick = { importBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                    enabled = !backupBusy && !planning && !settings.restoreUnknown && backupPassword.isNotEmpty(),
+                    onClick = { pickBackup(false) },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("外部ファイルから復元") }
                 if (backupMessage.isNotBlank()) Text(backupMessage)
+                if (backupBusy && backupMessage.isNotEmpty()) {
+                    OutlinedButton(onClick = {
+                        cancelledRestore = true
+                        backupMessage = "復元を取り消しました"
+                    }, enabled = !cancelledRestore) { Text("復元を取り消す") }
+                }
                 Text("バックアップ用パスワードを忘れると復元できません。ファイルとパスワードは別々に管理してください。")
                 Text("通常の設定は端末内に暗号化保存し、次回起動時に復元します。モデル一覧は起動時に更新します。")
             }

@@ -14,16 +14,46 @@ class LocalSettings(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
+    private companion object {
+        val gate = RestoreGate()
+    }
+
+    val restoreUnknown get() = gate.unknown
+    fun revision() = synchronized(gate) { gate.revision }
+
+    internal fun snapshot() = synchronized(gate) {
+        check(!gate.unknown)
+        BackupV1.names.mapNotNull { name -> prefs.getString(name, null)?.let { name to it } }.toMap()
+    }
+
+    internal fun restore(expected: Long, patch: Map<String, String>) = synchronized(gate) {
+        gate.commit(expected) {
+            val editor = prefs.edit()
+            patch.forEach { (key, value) -> editor.putString(key, value) }
+            editor.commit()
+        }
+    }
+
+    internal fun saveChanges(changes: Map<String, String>) = synchronized(gate) {
+        if (changes.isEmpty() || gate.unknown) return@synchronized
+        gate.changed()
+        val editor = prefs.edit()
+        changes.forEach { (key, value) -> editor.putString(key, value) }
+        editor.apply()
+    }
+
     fun get(name: String, fallback: String = ""): String = prefs.getString(name, fallback) ?: fallback
 
     /** Persist the guard before issuing a non-idempotent external UI action. */
-    fun putAllDurably(vararg values: Pair<String, String>): Boolean {
+    fun putAllDurably(vararg values: Pair<String, String>): Boolean = synchronized(gate) {
+        gate.changed()
         val edit = prefs.edit()
         values.forEach { (name, value) -> edit.putString(name, value) }
-        return edit.commit()
+        edit.commit()
     }
 
-    fun put(name: String, value: String) {
+    fun put(name: String, value: String) = synchronized(gate) {
+        gate.changed()
         prefs.edit().putString(name, value).apply()
     }
 }
