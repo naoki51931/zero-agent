@@ -167,6 +167,39 @@ class XReadAdapterTest {
             base.copy(generation = 0), base.copy(query = " "))) assertNull(Fake(scope).run())
     }
 
+    @Test fun abaAndStaleCapturesCannotRestoreGrant() {
+        val fake = Fake()
+        var version = base.version
+        fun changeVersion(next: Long) {
+            if (version != next) fake.grant.revoke()
+            version = next
+        }
+        fake.change = {
+            changeVersion(8)
+            changeVersion(base.version)
+            it.copy(scope = base.copy(version = version))
+        }
+        assertNull(fake.run())
+        assertEquals(1, fake.reads)
+        val next = Fake()
+        next.change = { it.copy(capture = fake.grant.first) }
+        assertNull(next.run())
+        assertEquals(1, next.reads)
+    }
+
+    @Test fun finalOwnerFailureAndStopAfterDelivery() {
+        val failed = Fake()
+        val clock = failed.gate
+        failed.gate = { if (it == 3) error("lost owner") else clock(it) }
+        assertNull(failed.run())
+        assertNull(failed.run())
+        val delivered = Fake()
+        val value = delivered.run()
+        delivered.grant.revoke()
+        assertEquals(Meaning.RESULTS, value?.strict)
+        assertNull(delivered.run())
+    }
+
     @Test fun finalClockAndInterrupt() {
         for (time in listOf(101L, 110L, null)) {
             val fake = Fake()
