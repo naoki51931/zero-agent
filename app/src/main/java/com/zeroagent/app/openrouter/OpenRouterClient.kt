@@ -3,45 +3,13 @@ package com.zeroagent.app.openrouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.zeroagent.app.requestCompletion
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
 data class OpenRouterModel(val id: String, val name: String)
 
 class OpenRouterClient {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).build()
-
-    suspend fun fetchModels(apiKey: String = ""): List<OpenRouterModel> = withContext(Dispatchers.IO) {
-        try {
-            val builder = Request.Builder()
-                .url("https://openrouter.ai/api/v1/models")
-                .header("Accept", "application/json")
-                .header("X-Title", "Zero Agent Android")
-            if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${apiKey.trim()}")
-            client.newCall(builder.build()).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) error("モデル一覧取得失敗 HTTP ${response.code}")
-                val root = JSONObject(text)
-                require(!root.has("error"))
-                val data = root.optJSONArray("data") ?: error("OpenRouterのモデル一覧レスポンスを解析できませんでした")
-                buildList {
-                    for (i in 0 until data.length()) {
-                        val item = data.optJSONObject(i) ?: continue
-                        val id = item.optString("id").trim()
-                        if (id.isNotBlank()) add(OpenRouterModel(id, item.optString("name", id)))
-                    }
-                }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            error("OpenRouterのモデル一覧を取得できませんでした")
-        }
-    }
+    suspend fun fetchModels(): List<OpenRouterModel> = publicCatalog.fetch()
 
     suspend fun createPlan(apiKey: String, model: String, objective: String, reasoningEffort: String = "high"): String = withContext(Dispatchers.IO) {
         require(apiKey.isNotBlank()) { "OpenRouter API key is required" }

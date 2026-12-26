@@ -1,6 +1,9 @@
 package com.zeroagent.app
 
 import android.os.Bundle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.zeroagent.app.openrouter.CatalogLoader
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
@@ -24,13 +27,13 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { ZeroAgentApp(WalletManager(this), LocalSettings(this)) }
+        setContent { ZeroAgentApp(WalletManager(this), LocalSettings(this), lifecycle) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
+fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings, lifecycle: Lifecycle) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val openRouter = remember { OpenRouterClient() }
@@ -44,7 +47,25 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var models by remember { mutableStateOf<List<OpenRouterModel>>(emptyList()) }
     var model by remember { mutableStateOf(settings.get("model", "")) }
     var modelMenu by remember { mutableStateOf(false) }
-    var modelLoadMessage by remember { mutableStateOf("モデル一覧を読み込んでいます…") }
+    var modelLoadMessage by remember { mutableStateOf("公開一覧は手動取得です。APIキーは送信しません") }
+    var loadingModels by remember { mutableStateOf(false) }
+    val catalog = remember(scope, openRouter) {
+        CatalogLoader(scope, openRouter::fetchModels, { loaded, message, busy ->
+            if (loaded != null) models = loaded
+            modelLoadMessage = message
+            loadingModels = busy
+        })
+    }
+    DisposableEffect(lifecycle, catalog) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) catalog.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            catalog.cancel()
+        }
+    }
     var reasoning by remember { mutableStateOf(settings.get("reasoning", "high")) }
     var reasoningMenu by remember { mutableStateOf(false) }
     var objective by remember { mutableStateOf(settings.get("objective", "オリジナルコンテンツを企画し、必要な制作物と配布先を決め、各サービスで実行可能な行動計画を作る")) }
@@ -193,6 +214,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
+                catalog.cancel()
                 SettingsBackup.restore(context, uri, backupPassword, settings)
                 apiKey = settings.get("apiKey")
                 objective = settings.get("objective")
@@ -213,20 +235,6 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     }
 
 
-    suspend fun loadModels() {
-        status = "MODELS LOADING"
-        modelLoadMessage = "OpenRouterからモデル一覧を取得中…"
-        try {
-            val loaded = openRouter.fetchModels(apiKey)
-            models = loaded
-            modelLoadMessage = "${loaded.size}件のモデルを取得しました"
-            status = "READY"
-        } catch (e: Exception) {
-            modelLoadMessage = e.message ?: "モデル取得エラー"
-            status = "FAILED"
-        }
-    }
-
     // Persist selections immediately; restore them on the next app launch.
     LaunchedEffect(mode) { settings.put("mode", mode) }
     LaunchedEffect(apiKey) { settings.put("apiKey", apiKey) }
@@ -239,7 +247,6 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     LaunchedEffect(followupAnswer) { settings.put("planFollowupDraft", followupAnswer) }
     LaunchedEffect(Unit) { if (result.isNotBlank()) guideSteps = stepsFromPlan(result) }
 
-    LaunchedEffect(Unit) { loadModels() }
 
     fun matchesProvider(id: String): Boolean = when (provider) {
         "OpenAI" -> id.startsWith("openai/")
@@ -306,23 +313,26 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                 Text("※ Testnet専用。実BTCは送らないでください。")
                 HorizontalDivider()
                 Text("OpenRouter AI", style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                Button(enabled = status != "MODELS LOADING", onClick = { scope.launch { loadModels() } }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (status == "MODELS LOADING") "取得中…" else "最新モデル一覧を再取得")
+                OutlinedTextField(value = apiKey, onValueChange = { catalog.cancel(); apiKey = it }, label = { Text("API Key（企画生成時に必要）") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Button(enabled = !loadingModels, onClick = {
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) catalog.click()
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("公開モデル一覧を取得（キー送信なし）")
                 }
+                if (loadingModels) TextButton(onClick = catalog::cancel) { Text("一覧取得を中止") }
                 Text(modelLoadMessage, style = MaterialTheme.typography.bodySmall)
 
                 ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
                     OutlinedTextField(value = provider, onValueChange = {}, readOnly = true, label = { Text("AI系統") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
-                        providers.forEach { p -> DropdownMenuItem(text = { Text(p) }, onClick = { provider = p; model = ""; providerMenu = false }) }
+                        providers.forEach { p -> DropdownMenuItem(text = { Text(p) }, onClick = { catalog.cancel(); if (provider != p) model = ""; provider = p; providerMenu = false }) }
                     }
                 }
 
                 ExposedDropdownMenuBox(expanded = modelMenu, onExpandedChange = { if (filteredModels.isNotEmpty()) modelMenu = !modelMenu }) {
-                    OutlinedTextField(value = model.ifBlank { if (models.isEmpty()) "モデル一覧を取得中" else if (filteredModels.isEmpty()) "該当モデルなし" else "モデルを選択" }, onValueChange = {}, readOnly = true, label = { Text("モデル (${filteredModels.size})") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modelMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                    OutlinedTextField(value = model.ifBlank { if (models.isEmpty()) "一覧未取得" else if (filteredModels.isEmpty()) "該当モデルなし" else "モデルを選択" }, onValueChange = {}, readOnly = true, label = { Text("モデル (${filteredModels.size})") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modelMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                        filteredModels.forEach { m -> DropdownMenuItem(text = { Text("${m.name}\n${m.id}") }, onClick = { model = m.id; modelMenu = false }) }
+                        filteredModels.forEach { m -> DropdownMenuItem(text = { Text("${m.name}\n${m.id}") }, onClick = { catalog.cancel(); model = m.id; modelMenu = false }) }
                     }
                 }
 
@@ -330,6 +340,14 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
                     OutlinedTextField(value = reasoning, onValueChange = {}, readOnly = true, label = { Text("思考レベル") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(reasoningMenu) }, modifier = Modifier.menuAnchor().fillMaxWidth())
                     ExposedDropdownMenu(expanded = reasoningMenu, onDismissRequest = { reasoningMenu = false }) { reasoningOptions.forEach { r -> DropdownMenuItem(text = { Text(r) }, onClick = { reasoning = r; reasoningMenu = false }) } }
                 }
+                var manualId by remember { mutableStateOf("") }
+                OutlinedTextField(value = manualId, onValueChange = { manualId = it },
+                    singleLine = true, label = { Text("モデルIDを手入力（任意）") }, modifier = Modifier.fillMaxWidth())
+                TextButton(enabled = manualId.length <= 256 && OpenRouterActionGateway.validModel(manualId.trim()), onClick = {
+                    catalog.cancel()
+                    model = manualId.trim()
+                    manualId = ""
+                }) { Text("入力したモデルIDを使用") }
                 Text("使用モデル: ${model.ifBlank { "未選択" }}")
                 OutlinedTextField(value = objective, onValueChange = { objective = it }, label = { Text("目的") }, modifier = Modifier.fillMaxWidth())
                 Button(modifier = Modifier.fillMaxWidth().height(64.dp), enabled = status != "PLANNING" && apiKey.isNotBlank() && model.isNotBlank(), onClick = {

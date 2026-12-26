@@ -23,6 +23,7 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
     }
     companion object {
         const val MAX_RESPONSE_BYTES = 192_000L
+        fun validModel(id: String) = modelPattern.matches(id)
         private val modelPattern = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._:~+-]{0,120}$")
     }
 
