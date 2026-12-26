@@ -47,7 +47,8 @@ internal class PlanRequests(
         if (input.key.isBlank() || input.model.isBlank() ||
             (input.update && (input.previous.isBlank() || input.answer.isBlank())) || !current()) return
 
-        val job = scope.launch(start = CoroutineStart.LAZY) {
+        val purpose = if (input.update) UsagePurpose.UPDATE else UsagePurpose.PLAN
+        val job = scope.launch(PlanUsage(purpose), start = CoroutineStart.LAZY) {
             fun valid() = isActive && owner === coroutineContext.job && current() &&
                 now() - started < 20_000_000_000L
             var accepted = false

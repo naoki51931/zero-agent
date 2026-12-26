@@ -77,7 +77,7 @@ object CharacterDraftPlanner {
                 "prompt (English detailed anime illustration prompt), negative_prompt (English), caption (Japanese). " +
                 "Make two original adult characters with identical faces when relevant. Observations: " + input.toString()
             val raw = requestCompletion(settings.get("apiKey"), settings.get("model"),
-                JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+                JSONArray().put(JSONObject().put("role", "user").put("content", prompt)), purpose = UsagePurpose.DRAFT)
             try {
                 val start = raw.indexOf('{'); val end = raw.lastIndexOf('}')
                 require(start >= 0 && end > start) { "AIの提案を読み取れません" }

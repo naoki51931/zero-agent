@@ -6,7 +6,7 @@ base = "c294cf354c10d03d6098ecd93676183161b47a65"
 cp = os.environ["T04_CP"]
 for old in ([True] if "--old" in sys.argv else [True,False]):
     with tempfile.TemporaryDirectory() as d:
-        for name in ["EpisodeOutcomeVerifier", "BrowserAgent", "OpenRouterActionGateway", "OpenRouterGoalVerifier"] + ([] if old else ["openrouter/StrictJson"]):
+        for name in ["EpisodeOutcomeVerifier", "BrowserAgent", "OpenRouterActionGateway", "OpenRouterGoalVerifier"] + ([] if old else ["openrouter/StrictJson","UsageJournal"]):
             path = source / (name+".kt")
             code = subprocess.check_output(["git","show",base+":"+str(path)],text=True) if old else path.read_text()
             code = code.replace("import android.util.Base64","").replace("System::nanoTime","::fakeTime")

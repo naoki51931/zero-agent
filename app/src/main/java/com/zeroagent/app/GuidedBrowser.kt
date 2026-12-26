@@ -483,6 +483,7 @@ fun GuidedBrowser(steps: List<String>, apiKey: String, model: String, objective:
                     TextButton(onClick = { guideVisible = false }) { Text("隠す") }
                 }
                 Text("目標: $objective", style = MaterialTheme.typography.bodySmall)
+                UsagePanel()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = autoCapture, onCheckedChange = { autoCapture = it })
                     Text("ページ移動後に自動スクショ保存")

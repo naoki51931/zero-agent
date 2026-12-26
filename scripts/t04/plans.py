@@ -34,6 +34,7 @@ for old in [True, False]:
             edits = ui.split('value = followupAnswer,')[1].split('onValueChange = {')[1].split('},')[0]
             persist = ''
             (root/'StrictJson.kt').write_text(code('openrouter/StrictJson',old))
+            (root/'UsageJournal.kt').write_text(code('UsageJournal',old))
             (root/'PlanRequests.kt').write_text(code('PlanRequests',old))
         (root/'Screen.kt').write_text(f"""package com.zeroagent.app
 import kotlinx.coroutines.*

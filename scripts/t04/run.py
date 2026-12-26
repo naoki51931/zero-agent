@@ -10,7 +10,7 @@ for ref in (['worktree'] if evidence else [base, 'worktree']):
         path = src / (name + '.kt')
         return path.read_text() if ref == 'worktree' else subprocess.check_output(['git','show',ref+':'+str(path)],text=True)
     with tempfile.TemporaryDirectory() as d:
-        catalog = ['openrouter/PublicCatalog','openrouter/CatalogJson','openrouter/StrictJson'] if ref == 'worktree' else []
+        catalog = ['UsageJournal','openrouter/PublicCatalog','openrouter/CatalogJson','openrouter/StrictJson'] if ref == 'worktree' else []
         for name in catalog + ['openrouter/OpenRouterClient','BrowserAgent','OpenRouterActionGateway',
                      'OpenRouterGoalVerifier','OkHttpOpenRouterActionTransport','ResearchVisionReviewer','CharacterDraftStore']:
             s = read(name)

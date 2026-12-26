@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root/"Fields.kt").write_text(f"""package com.zeroagent.app.openrouter
 import kotlinx.coroutines.*
 internal class Fields(val scope: CoroutineScope, val new: Boolean, var apiKey: String) {{
-    fun cancelPlan() {{}} // No plan request in this catalog-only fixture.
+    fun changeSettings() {{}} // No plan request in this catalog-only fixture.
     var models = listOf(OpenRouterModel("old","old"))
     var model = "sample/saved"
     var manualId = "sample/manual"
