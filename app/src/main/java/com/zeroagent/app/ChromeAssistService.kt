@@ -596,6 +596,11 @@ class ChromeAssistService : AccessibilityService() {
     private val protectedWords = Regex("login|sign.in|password|checkout|purchase|payment|delete|send|publish|submit|consent|captcha|ログイン|認証|購入|支払|削除|送信|投稿|同意|パスワード", RegexOption.IGNORE_CASE)
 
     override fun onServiceConnected() {
+        // Reconnection alone gives no permission to resume. Enforce the original deadline
+        // even if Chrome never emits another event.
+        val pendingSettings = LocalSettings(this)
+        val pendingStep = pendingSettings.get("seaartPendingState")
+        if (pendingStep in SeaArtAuthGate.observed) SeaArtRun.expire(pendingSettings, pendingStep)
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         wm = manager
         val layout = LinearLayout(this).apply {
@@ -831,7 +836,9 @@ class ChromeAssistService : AccessibilityService() {
                         "Chromeアクセシビリティイベント受信 type=" + event.eventType + "\\n").takeLast(12000))
                 }
             }
-            val runSince = LocalSettings(this).get("seaartPendingSince")
+            val runSettings = LocalSettings(this)
+            val runSince = runSettings.get("seaartPendingSince")
+            val runId = runSettings.get("seaartPendingId")
             if (pending in SeaArtAuthGate.observed || pending == "download_requested") {
                 minimizeForResearch?.invoke()
                 if (!floatingDismissed) panel?.visibility = android.view.View.VISIBLE
@@ -848,7 +855,8 @@ class ChromeAssistService : AccessibilityService() {
                             delay(1500)
                             val prefs = LocalSettings(this@ChromeAssistService)
                             val current = prefs.get("seaartPendingState")
-                            if (current !in SeaArtAuthGate.observed || prefs.get("seaartPendingSince") != runSince ||
+                            if (current !in SeaArtAuthGate.observed || prefs.get("seaartPendingId") != runId ||
+                                prefs.get("seaartPendingSince") != runSince ||
                                 SeaArtRun.expire(prefs, current)) break
                             val activeRoot = rootInActiveWindow
                             val chromeForeground = activeRoot?.packageName?.toString() == "com.android.chrome"
@@ -891,7 +899,7 @@ class ChromeAssistService : AccessibilityService() {
                     try {
                         delay(900)
                         val prefs = LocalSettings(this@ChromeAssistService)
-                        if (prefs.get("seaartPendingSince") != runSince ||
+                        if (prefs.get("seaartPendingId") != runId || prefs.get("seaartPendingSince") != runSince ||
                             prefs.get("seaartPendingState") != pending) return@launch
                         SeaArtAndroidFlow(this@ChromeAssistService).advance()
                     } finally { seaartFlowBusy = false }

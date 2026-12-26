@@ -195,6 +195,7 @@ class CharacterDraftActivity : Activity() {
                 }
                 settings.put("seaartResumeState", "")
                 settings.put("seaartResumeSince", "")
+                settings.put("seaartAfterLogin", "")
                 settings.put("seaartModelConfirmed", "")
                 settings.put("seaartPendingId", id)
                 settings.put("seaartPendingPrompt", row.optString("prompt"))

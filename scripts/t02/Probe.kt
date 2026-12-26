@@ -24,6 +24,7 @@ suspend fun main() {
                      run:suspend ChromeAssistService.()->Unit={ SeaArtAndroidFlow(this).advance() }) {
         Count.reset()
         val c=ChromeAssistService()
+        c.proof={ true } // Original normal fixtures assume independent owner evidence.
         c.data.putAll(mapOf(state to initial,resume to saved,since to System.now.toString(),
             "seaartResumeSince" to System.now.toString(),"seaartPendingId" to "job","seaartPendingPrompt" to "fictional landscape prompt"))
         c.rootInActiveWindow=root

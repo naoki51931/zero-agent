@@ -2,7 +2,11 @@ package android.accessibilityservice
 import android.view.accessibility.AccessibilityNodeInfo
 import com.zeroagent.app.Count
 open class AccessibilityService: android.content.Context() {
+    val lock=android.app.KeyguardManager()
+    fun <T> getSystemService(type:Class<T>):T?=type.cast(lock)
+    var onRoot:()->Unit={}
     var rootInActiveWindow: AccessibilityNodeInfo?=null
+        get() { val snapshot=field; onRoot(); return snapshot }
     val resources get()=this
     val displayMetrics get()=this
     val heightPixels=1800

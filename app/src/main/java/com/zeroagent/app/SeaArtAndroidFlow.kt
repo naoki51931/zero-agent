@@ -8,6 +8,14 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
+ * Independent, current owner confirmation for this job and observation only.
+ * Chrome accessibility labels cannot supply it. No device provider is installed.
+ */
+internal interface SeaArtOwnerEvidence {
+    fun confirms(root: AccessibilityNodeInfo, job: String, since: String, step: String): Boolean
+}
+
+/**
  * User-initiated, conservative Chrome/SeaArt UI automation.
  * No coordinate taps: an unknown UI leaves the workflow pending for inspection.
  */
@@ -32,10 +40,28 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         var state = settings.get("seaartPendingState")
         if (state !in SeaArtAuthGate.observed) return
         if (SeaArtRun.expire(settings, state)) return
+        val since = settings.get("seaartPendingSince")
+        val job = settings.get("seaartPendingId")
+        val saved = settings.get("seaartResumeState")
+        val waiting = state == SeaArtAuthGate.WAITING_STATE
+        val afterLogin = settings.get("seaartAfterLogin").isNotEmpty()
+        fun unchanged() = settings.get("seaartPendingState") == state &&
+            settings.get("seaartPendingSince") == since && settings.get("seaartPendingId") == job &&
+            settings.get("seaartResumeState") == saved
+        fun unlocked() = service.getSystemService(android.app.KeyguardManager::class.java)?.let {
+            !it.isDeviceLocked && !it.isKeyguardLocked
+        } == true
+        if (waiting || afterLogin) {
+            val hold = "本人・アカウントと現在のSeaArt画面を確認できないため保留中。自動操作しません"
+            if (settings.get("seaartLastError") != hold) settings.put("seaartLastError", hold)
+        }
+        if (!unlocked()) return
+        // Avoid traversing authentication forms at all when identity is unverifiable.
+        if ((waiting || afterLogin) && service !is SeaArtOwnerEvidence) return
         // No LoRA requested: this is a configuration decision, not a UI
         // interaction. Skip before accessing Chrome's accessibility root,
         // which can be null while the IME/keyboard is active.
-        if (state == "awaiting_lora_menu" && settings.get("seaartPendingLora").isBlank()) {
+        if (!afterLogin && state == "awaiting_lora_menu" && settings.get("seaartPendingLora").isBlank()) {
             trace("LoRA unspecified; skip selector immediately and proceed to prompt")
             settings.put("seaartPendingState", "awaiting_editor")
             state = "awaiting_editor"
@@ -43,7 +69,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         }
         val root = service.rootInActiveWindow ?: run { trace("rootInActiveWindow=null state=$state"); return }
         try {
-            if (root.packageName?.toString() != "com.android.chrome") return
+            if (!root.refresh() || root.packageName?.toString() != "com.android.chrome") return
             val nodes = mutableListOf<AccessibilityNodeInfo>()
             // Browser UI and web content are separate trust domains. Never accept a
             // URL printed by the page, an edited omnibox or a truncated authority.
@@ -59,7 +85,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 if (inPage || web) {
                     nodes.add(node)
                     // Descendants of form fields may repeat their contents.
-                    if (node.isPassword || node.isEditable) return true
+                    if (node.isPassword || node.isEditable || node.className?.toString() == "android.widget.EditText")
+                        return true
                 } else if (node.viewIdResourceName == "com.android.chrome:id/url_bar") {
                     if (address != null || node.isPassword || node.isFocused) return false
                     address = node
@@ -72,25 +99,37 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 return count == node.childCount
             }
             if (!walk(root, 0, false) || pages != 1) return
-            val url = address?.text?.toString() ?: return
+            val bar = address ?: return
+            if (!bar.refresh() || !bar.isVisibleToUser || bar.isFocused || bar.isPassword ||
+                bar.windowId != root.windowId || bar.viewIdResourceName != "com.android.chrome:id/url_bar") return
+            val url = bar.text?.toString() ?: return
             if (!Regex("""(?i)(https://)?(www\.)?seaart\.ai/[^\s…]*""").matches(url) ||
                 url.contains("...")) return
             val path = "/" + url.substringAfter("://").substringAfter('/').substringBefore('?').substringBefore('#')
             val urlConfirmed = Regex("""/(?:[a-zA-Z-]+/)?create/image/?""").matches(path)
-            val home = Regex("""/(?:[a-zA-Z]{2}/?)?""").matches(path)
+            val home = Regex("""/(?:[a-zA-Z]{2}(?:-[a-zA-Z]{2})?/?)?""").matches(path)
             val detail = Regex("""/(?:[a-zA-Z-]+/)?models/detail/[^/]+/?""").matches(path)
             fun compatible(step: String) = urlConfirmed ||
                 (home && step in setOf("awaiting_create", "awaiting_create_navigation")) ||
                 (detail && step in setOf("awaiting_model_menu", "awaiting_model_choice",
                     "awaiting_model_verification", "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor")) ||
                 step in setOf("awaiting_download_detail", "awaiting_image_download_menu")
+            var stale = false
             val markers = nodes.asSequence().flatMap { node ->
                 when {
+                    (waiting || afterLogin) && (node.isClickable || node.parent?.isClickable == true) &&
+                        (!node.refresh() || !node.isVisibleToUser || node.windowId != root.windowId) -> {
+                        stale = true
+                        emptySequence()
+                    }
+                    !node.isVisibleToUser -> emptySequence()
                     node.isPassword -> sequenceOf(SeaArtAuthGate.VisibleNode("", true))
                     node.isEditable -> emptySequence()
+                    node.className?.toString() == "android.widget.EditText" ->
+                        sequenceOf(SeaArtAuthGate.VisibleNode("", isPassword = true))
                     else -> sequenceOf(node.text, node.contentDescription).filterNotNull()
                         .map { SeaArtAuthGate.VisibleNode(it.toString().trim(),
-                            actionable = node.isClickable || node.parent?.isClickable == true) }
+                            actionable = node.isEnabled && (node.isClickable || node.parent?.isClickable == true)) }
                 }
             }
             val fields = nodes.filter { it.isEditable && !it.isPassword }
@@ -99,12 +138,23 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 !fieldHint.matches(it.hintText?.toString().orEmpty())
             }
             if (!urlConfirmed && fields.isNotEmpty() && !unknownField) return
-            val saved = settings.get("seaartResumeState")
             val decision = SeaArtAuthGate.evaluate(
                 state, saved,
                 if (unknownField || Regex("(?i)/(login|auth|signin|captcha|verify)(/|$)").containsMatchIn(path))
                     sequenceOf(SeaArtAuthGate.VisibleNode("Sign in")) else markers
             )
+            if (stale || !unchanged() || !unlocked() || SeaArtRun.expire(settings, state)) return
+            fun ownerConfirmed(step: String): Boolean {
+                val evidence = service as? SeaArtOwnerEvidence ?: return false
+                val current = service.rootInActiveWindow ?: return false
+                try {
+                    return job.isNotBlank() && current == root && current.refresh() &&
+                        current.windowId == root.windowId && evidence.confirms(current, job, since, step) &&
+                        unchanged() && unlocked() && !SeaArtRun.expire(settings, state)
+                } finally {
+                    if (current !== root) current.recycle()
+                }
+            }
             when (decision) {
                 is SeaArtAuthGate.Decision.Pause -> {
                     settings.putAllDurably(
@@ -117,16 +167,23 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     return
                 }
                 is SeaArtAuthGate.Decision.Resume -> {
-                    if (!compatible(decision.state) || settings.get("seaartResumeSince") != settings.get("seaartPendingSince")) return
+                    if (!compatible(decision.state) || settings.get("seaartResumeSince") != since ||
+                        !ownerConfirmed(decision.state)) return
                     settings.putAllDurably(
                         "seaartPendingState" to decision.state, "seaartResumeState" to "",
-                        "seaartResumeSince" to "", "seaartLastError" to ""
+                        "seaartResumeSince" to "", "seaartAfterLogin" to since, "seaartLastError" to ""
                     )
                     trace("authenticated UI detected; resuming")
                     return
                 }
                 SeaArtAuthGate.Decision.Wait -> return
-                SeaArtAuthGate.Decision.Continue -> if (!compatible(state)) return
+                SeaArtAuthGate.Decision.Continue -> {
+                    if (!compatible(state)) return
+                    if (afterLogin) {
+                        if (settings.get("seaartAfterLogin") != since || !ownerConfirmed(state)) return
+                        settings.put("seaartLastError", "")
+                    }
+                }
             }
 
             fun find(pattern: String): AccessibilityNodeInfo? {

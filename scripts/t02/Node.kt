@@ -6,9 +6,11 @@ class AccessibilityNodeInfo(
     val viewIdResourceName:String?=null, val className:String="TextView",
     val isFocused:Boolean=false, val hintText:String?=null,
     val packageName:String="com.android.chrome", val windowId:Int=1,
+    val fresh:Boolean=true, val isEnabled:Boolean=true,
     val kids:List<AccessibilityNodeInfo?> = emptyList()
 ) {
-    val text get()=if(forbidden) { Count.read++; null } else value
+    var onText:()->Unit={}
+    val text:String? get() { onText(); return if(forbidden) { Count.read++; null } else value }
     val contentDescription:String? get() { if(forbidden) Count.read++; return null }
     val childCount get()=kids.size
     fun getChild(i:Int)=kids[i]
@@ -17,6 +19,7 @@ class AccessibilityNodeInfo(
     val isScrollable=false
     val collectionInfo:Grid?=if(value=="生成結果") Grid(0,1) else null
     class Grid(val rowCount:Int,val columnCount:Int)
+    fun refresh()=fresh
     fun recycle() {}
     fun getBoundsInScreen(r:android.graphics.Rect) { r.top=1500 }
     fun performAction(i:Int,b:android.os.Bundle?=null):Boolean {

@@ -16,7 +16,7 @@ internal object SeaArtAuthGate {
             """\b(sign[ -]?in|log[ -]?in|continue with google|otp|captcha|recaptcha|hcaptcha|2fa|mfa|passcode|sign up|invalid credentials|code expired|confirm your email|password|""" +
             """verification|verify|two.factor|one.time|authentication|security code|access denied)\b)"""
     )
-    private val signedIn = Regex("(?i)^(ログアウト|Log out|Sign out)$")
+    private val signedIn = Regex("(?i)^(ログアウト|Log ?out|Sign out)$")
 
     data class VisibleNode(val label: String, val isPassword: Boolean = false, val actionable: Boolean = true)
 
@@ -30,7 +30,8 @@ internal object SeaArtAuthGate {
     fun evaluate(state: String, resumeState: String, nodes: Sequence<VisibleNode>): Decision {
         var authenticated = false
         for (node in nodes) {
-            if (node.isPassword || challenge.containsMatchIn(node.label)) {
+            // This exact badge is informational. Mixed text and all other challenges still win.
+            if (node.isPassword || (node.label != "認証済みバッジ" && challenge.containsMatchIn(node.label))) {
                 return if (state == WAITING_STATE) Decision.Wait else Decision.Pause(state)
             }
             if (node.actionable && signedIn.matches(node.label)) authenticated = true

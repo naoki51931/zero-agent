@@ -3,7 +3,11 @@ object System { var now=2000000L; fun currentTimeMillis()=now }
 class Intent(a:Int,b:String) { companion object { const val ACTION_VIEW=1 } }
 object Uri { fun parse(s:String)=s }
 object SeaArtDownloadImporter { class Result(val status:String); fun scan(c:Any):Result = error("unexpected import") }
-class ChromeAssistService: android.accessibilityservice.AccessibilityService() {
+class ChromeAssistService: android.accessibilityservice.AccessibilityService()/* PROOF */ {
+    var proof:(android.view.accessibility.AccessibilityNodeInfo)->Boolean={false}
+    // VERIFY
+    fun reconnect() { // CONNECT
+    }
     val body get()=this
     val text="1"
     val repeatInput get()=this
@@ -31,8 +35,9 @@ class ChromeAssistService: android.accessibilityservice.AccessibilityService() {
     val scope get()=this
     val queue=mutableListOf<suspend ()->Unit>()
     fun launch(f:suspend ()->Unit) { queue.add(f) }
+    var delays=0
     var tick:()->Unit={}
-    suspend fun delay(ms:Long) { System.now+=ms; tick(); tick={} }
+    suspend fun delay(ms:Long) { if(ms==1500L && ++delays>1) throw EndPoll(); System.now+=ms; tick(); tick={} }
     fun event() { // EVENT
     }
 }
