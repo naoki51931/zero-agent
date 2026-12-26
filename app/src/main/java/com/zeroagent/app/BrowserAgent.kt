@@ -12,9 +12,18 @@ object BrowserAgent {
     private val actionGateway = completionGateway
     private val goalVerifier = OpenRouterGoalVerifier(actionGateway)
 
+    internal suspend fun verifyGoalDecision(
+        apiKey: String, model: String, goal: String, screen: String,
+        stillCurrent: suspend () -> Boolean = { true }
+    ) = goalVerifier.decision(apiKey, model, goal, screen, stillCurrent)
+
+    /** Compatibility callers must not interpret unknown as permission to send a suggestion. */
     suspend fun verifyGoal(apiKey: String, model: String, goal: String, screen: String): Boolean =
-        goalVerifier.decision(apiKey, model, goal, screen)
-            ?: error("目標判定が不明なため停止しました。自動再送しません")
+        when (verifyGoalDecision(apiKey, model, goal, screen)) {
+            GoalDecision.ACHIEVED -> true
+            GoalDecision.UNMET -> false
+            GoalDecision.UNKNOWN -> error("目標判定を保留しました。手動で確認してください")
+        }
 
     /** Analyze a WebView screenshot with a vision-capable OpenRouter model. */
     suspend fun analyzeScreenshot(apiKey: String, model: String, goal: String, png: ByteArray): String =
@@ -45,18 +54,15 @@ No automatic submission or external side effects. User must approve each action.
                 is OpenRouterActionGateway.Outcome.Failed ->
                     error("OpenRouterの操作提案を中止しました（" + result.reason.name + "）。自動再試行は行いません")
             }
-            val candidate = Regex("\\u0060\\u0060\\u0060(?:json)?\\\\s*([\\\\s\\\\S]*?)\\u0060\\u0060\\u0060", RegexOption.IGNORE_CASE)
-                .find(text)?.groupValues?.get(1)?.trim() ?: text
-            val start = candidate.indexOf('{')
-            val end = candidate.lastIndexOf('}')
-            require(start >= 0 && end > start) {
-                "AIの応答に操作データがありません。モデルを変更して再試行してください"
-            }
             val json = try {
-                JSONObject(candidate.substring(start, end + 1))
-            } catch (e: org.json.JSONException) {
-                error("AIの応答がJSON形式ではありません。モデルを変更して再試行してください")
+                com.zeroagent.app.openrouter.StrictJson(text).requireObject()
+                JSONObject(text)
+            } catch (_: Exception) {
+                error("AIの操作データを確認できません。手動で確認してください")
             }
+            require(json.opt("type") is String && listOf("selector", "value", "explanation").all {
+                !json.has(it) || json.opt(it) is String
+            }) { "AIの操作形式が不正です" }
             val type = json.optString("type")
             val selector = json.optString("selector")
             val value = json.optString("value")

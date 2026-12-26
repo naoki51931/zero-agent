@@ -334,7 +334,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings, lifecycle: Life
 
     MaterialTheme {
         if (browserOpen && guideSteps.isNotEmpty()) {
-            GuidedBrowser(guideSteps, apiKey, model, objective) { browserOpen = false }
+            GuidedBrowser(guideSteps, apiKey, model, objective, lifecycle) { browserOpen = false }
         } else Scaffold { padding ->
             Column(Modifier.padding(padding).padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("ZERO AGENT", style = MaterialTheme.typography.headlineLarge)

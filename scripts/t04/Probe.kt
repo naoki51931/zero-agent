@@ -22,6 +22,8 @@ object Base64 {
     fun encodeToString(bytes:ByteArray, mode:Int) = "AAAA"
 }
 
+private var evidenceMode = false
+private fun line() = if (scenario=="false") "goal: not started" else "goal: complete"
 private var scenario = ""
 private var path = ""
 private var clock = 0L
@@ -51,6 +53,8 @@ fun probe() = OkHttpClient.Builder().addInterceptor { chain ->
     sends.add(kind)
     val value = when {
         "Page inventory" in body -> """{"type":"none"}"""
+        "Current observed" in body && evidenceMode -> JSONObject()
+            .put("status",if(scenario=="false") "unmet" else "achieved").put("evidence",line()).toString()
         "Current observed" in body -> """{"completed":${scenario!="false"}}"""
         path=="likes" -> "[]"
         path=="draft" -> """{"prompt":"synthetic character sample"}"""
@@ -74,12 +78,14 @@ fun probe() = OkHttpClient.Builder().addInterceptor { chain ->
 }
 
 fun main(args:Array<String>): Unit = runBlocking {
+    evidenceMode = "evidence" in args
     val client = OpenRouterClient()
     val vision = ResearchVisionReviewer(Context())
     for(p in listOf("plan","update","image","review","likes","draft","action","goal","sequence","page","catalog")) {
         path=p
         for(s in listOf("ok","other","false","302","401","402","429","500","503","timeout","disconnect","partial","invalid","length","swap","error","oversize","late","before")) {
             if(p=="draft" && s=="other" || s=="false" && p!="sequence" || p=="page" && s!="ok" || p=="catalog" && s in listOf("partial","swap","length","false","oversize")) continue
+            if (evidenceMode && (p !in listOf("goal","sequence") || s !in listOf("ok","other","false"))) continue
             scenario=s
             sends.clear()
             clock=0
@@ -102,7 +108,7 @@ fun main(args:Array<String>): Unit = runBlocking {
                             if(args[0].toBoolean() && args[1].toBoolean()) BrowserAgent.analyzeScreenshot(key,m,"goal",byteArrayOf(0))
                             return@launch
                         }
-                        else -> if(!BrowserAgent.verifyGoal(key,m,"goal","screen-marker")) {
+                        else -> if(!BrowserAgent.verifyGoal(key,m,"goal",if(evidenceMode) "screen-marker\n"+line() else "screen-marker")) {
                             if(p=="goal") return@launch
                             BrowserAgent.suggest(key,m,"goal","screen-marker")
                         }
@@ -113,11 +119,13 @@ fun main(args:Array<String>): Unit = runBlocking {
             if(s=="before") work.cancel()
             work.join()
             if(args[2]=="false") {
-                check(accepted == (s in listOf("ok","other","false") && p!="page")) { "$p $s" }
+                // G6 retires the five legacy true/false fixtures. Keep their original payloads.
+                val retired = !evidenceMode && (p=="goal" || p=="sequence")
+                check(accepted == (s in listOf("ok","other","false") && p!="page" && !retired)) { "$p $s" }
                 check(!exposed)
                 check(sends.size == when {
                     p=="page" || s=="before" -> 0
-                    s=="false" -> 2
+                    evidenceMode && s=="false" -> 2
                     else -> 1
                 })
             }

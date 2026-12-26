@@ -18,7 +18,7 @@ class OpenRouterActionGatewayTest {
     private val key = "fake-key-not-a-credential"
     private val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "test"))
     private fun gateway(reply: Reply) = OpenRouterActionGateway { _, _ -> reply }
-    private fun response(content: Any, finish: String = "stop") = JSONObject().put("choices", JSONArray()
+    private fun response(content: Any, finish: String = "stop") = JSONObject().put("model", model).put("choices", JSONArray()
         .put(JSONObject().put("finish_reason", finish).put("message", JSONObject().put("content", content)))).toString()
 
     @Test fun sendsConfiguredModelOnceWithoutFallback() = runBlocking {

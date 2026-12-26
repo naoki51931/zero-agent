@@ -1,15 +1,16 @@
 """Run at repository root with local Kotlin/JVM jars. No dependency resolution."""
-import os, pathlib, subprocess, tempfile
+import os, pathlib, subprocess, tempfile, sys
 P = pathlib.Path
 cp = os.environ['T04_CP']
 src = P('app/src/main/java/com/zeroagent/app')
 base = 'e7eb819b572b4f5e1f90a8a352cd909d0e6c0e1c'
-for ref in [base, 'worktree']:
+evidence = '--evidence' in sys.argv
+for ref in (['worktree'] if evidence else [base, 'worktree']):
     def read(name):
         path = src / (name + '.kt')
         return path.read_text() if ref == 'worktree' else subprocess.check_output(['git','show',ref+':'+str(path)],text=True)
     with tempfile.TemporaryDirectory() as d:
-        catalog = ['openrouter/PublicCatalog','openrouter/CatalogJson'] if ref == 'worktree' else []
+        catalog = ['openrouter/PublicCatalog','openrouter/CatalogJson','openrouter/StrictJson'] if ref == 'worktree' else []
         for name in catalog + ['openrouter/OpenRouterClient','BrowserAgent','OpenRouterActionGateway',
                      'OpenRouterGoalVerifier','OkHttpOpenRouterActionTransport','ResearchVisionReviewer','CharacterDraftStore']:
             s = read(name)
@@ -29,6 +30,7 @@ for ref in [base, 'worktree']:
         def initial(flag):
             return re.search('var '+flag+r' by remember \{ mutableStateOf\((true|false)',ui)[1]
         flags = [initial('autoCapture'),initial('visionEnabled'),str('autoRun = true' in ui.split('override fun onPageFinished')[1].split('if (autoCapture')[0]).lower()]
+        if evidence: flags.append('evidence')
         print(ref,flags,flush=True)
         subprocess.run(['java','-cp',cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-cp',cp,'-d',d,d],check=True)
         subprocess.run(['java','-cp',d+':'+cp,'com.zeroagent.app.ProbeKt',*flags],check=True)

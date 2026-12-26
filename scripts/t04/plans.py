@@ -33,6 +33,7 @@ for old in [True, False]:
                 between(ui,'    fun submitPlan(', '    fun saveCurrentPlanToSettings'))
             edits = ui.split('value = followupAnswer,')[1].split('onValueChange = {')[1].split('},')[0]
             persist = ''
+            (root/'StrictJson.kt').write_text(code('openrouter/StrictJson',old))
             (root/'PlanRequests.kt').write_text(code('PlanRequests',old))
         (root/'Screen.kt').write_text(f"""package com.zeroagent.app
 import kotlinx.coroutines.*

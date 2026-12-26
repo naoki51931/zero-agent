@@ -65,6 +65,6 @@ internal class Fields(val scope: CoroutineScope, val new: Boolean, var apiKey: S
     assert transport.count("OkHttpClient.Builder()") == 1
     (root/"PublicCatalog.kt").write_text(transport.replace("OkHttpClient.Builder()", "synthetic()"))
     subprocess.run(["java","-cp",cp,"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler","-no-stdlib",
-                    "-no-reflect","-cp",cp,"-d",tmp,tmp,str(src/"openrouter/CatalogJson.kt"),
+                    "-no-reflect","-cp",cp,"-d",tmp,tmp,str(src/"openrouter/CatalogJson.kt"),str(src/"openrouter/StrictJson.kt"),
                     "scripts/t04/CatalogProbe.kt"],check=True)
     subprocess.run(["java","-cp",tmp+":"+cp,"com.zeroagent.app.openrouter.CatalogProbeKt"],check=True)

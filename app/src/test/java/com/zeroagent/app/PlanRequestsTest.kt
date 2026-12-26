@@ -121,7 +121,7 @@ class PlanRequestsTest {
     }
 
     @Test fun noTrailingDataButNoPlanTextSchema() = runBlocking {
-        val envelope = """{"choices":[{"finish_reason":"stop","message":{"content":"案"}}]}"""
+        val envelope = """{"model":"sample/id","choices":[{"finish_reason":"stop","message":{"content":"案"}}]}"""
         for (suffix in listOf("", " \n", "junk", "{}", "\u0000")) {
             var calls = 0
             val gateway = OpenRouterActionGateway { _, _ ->

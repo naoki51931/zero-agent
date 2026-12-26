@@ -24,12 +24,12 @@ class T04Test {
         )) {
             var calls = 0
             val verifier = OpenRouterGoalVerifier(OpenRouterActionGateway { _, _ -> calls++; reply })
-            assertNull(verifier.decision("fictional", model, "goal", "screen"))
+            assertEquals(GoalDecision.UNKNOWN, verifier.decision("fictional", model, "goal", "screen"))
             assertEquals(1, calls)
         }
     }
 
-    @Test fun explicitFalseAndPlanningOptionsSurvive() = runBlocking {
+    @Test fun legacyFalseIsUnknownAndPlanningOptionsSurvive() = runBlocking {
         val gateway = OpenRouterActionGateway { _, payload ->
             val body = JSONObject(payload)
             assertEquals(model, body.getString("model"))
@@ -38,7 +38,7 @@ class T04Test {
             else assertEquals(2, body.getJSONArray("messages").length())
             OpenRouterActionGateway.Reply(200, response().toString())
         }
-        assertEquals(false, OpenRouterGoalVerifier(gateway).decision("fictional", model, "goal", "screen"))
+        assertEquals(GoalDecision.UNKNOWN, OpenRouterGoalVerifier(gateway).decision("fictional", model, "goal", "screen"))
         assertTrue(gateway.complete("fictional", model, JSONArray().put("goal"),
             JSONObject().put("effort", "high")) is OpenRouterActionGateway.Outcome.Content)
     }

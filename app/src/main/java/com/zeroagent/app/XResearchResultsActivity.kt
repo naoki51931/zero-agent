@@ -105,13 +105,19 @@ class XResearchResultsActivity : Activity() {
                             isEnabled = true
                             return@launch
                         }
+                        val selectedKey = settings.get("apiKey")
+                        val selectedModel = settings.get("model")
+                        fun current() = settings.get("autoVisionReview") == "true" &&
+                            selectedKey == settings.get("apiKey") && selectedModel == settings.get("model")
                         for ((index, row) in targets.withIndex()) {
                             status.text = "画像解析中: " + (index + 1) + "/" + targets.size +
                                 "、抽出 " + saved + " 件、失敗 " + errors + " 件"
                             try {
+                                check(current())
                                 val items = ResearchVisionReviewer(this@XResearchResultsActivity).extractLikes(
-                                    settings.get("apiKey"), settings.get("model"),
+                                    selectedKey, selectedModel,
                                     row.optString("query"), row.optString("screenshot_uri"))
+                                check(current())
                                 if (items.length() == 0) empty++
                                 saved += withContext(Dispatchers.IO) {
                                     ResearchEvidenceStore(this@XResearchResultsActivity).use {
@@ -120,11 +126,11 @@ class XResearchResultsActivity : Activity() {
                                 }
                             } catch (e: Exception) {
                                 errors++
-                                status.text = "解析失敗 (" + (index + 1) + "/" + targets.size + "): " +
-                                    e.javaClass.simpleName + " " + e.message.orEmpty().take(120)
+                                status.text = "画像解析を停止しました"
+                                break
                             }
                         }
-                        val result = "画像解析完了: 新規 " + saved + " 件、数値なし " + empty +
+                        val result = (if (errors > 0) "画像解析停止: 新規 " else "画像解析完了: 新規 ") + saved + " 件、数値なし " + empty +
                             " 画面、エラー " + errors + " 画面"
                         showResults()
                         body.addView(text(result, 15f))

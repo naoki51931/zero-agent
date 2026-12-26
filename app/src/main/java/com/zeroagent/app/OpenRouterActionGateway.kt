@@ -6,9 +6,8 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CancellationException
 import org.json.JSONArray
-import org.json.JSONException
 import org.json.JSONObject
-import org.json.JSONTokener
+import com.zeroagent.app.openrouter.StrictJson
 
 /** A single OpenRouter completion request. No retry, model fallback, or raw error text. */
 internal class OpenRouterActionGateway(private val transport: Transport) {
@@ -23,6 +22,7 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
         OVERSIZED, INVALID_RESPONSE, EMPTY_RESPONSE, TRUNCATED, UNSUPPORTED_FINISH
     }
     companion object {
+        private val clock = System::nanoTime
         const val MAX_RESPONSE_BYTES = 192_000L
         fun validModel(id: String) = modelPattern.matches(id)
         private val modelPattern = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._:~+-]{0,120}$")
@@ -30,7 +30,7 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
 
     suspend fun complete(apiKey: String, model: String, messages: JSONArray, reasoning: JSONObject? = null): Outcome {
         val key = apiKey.trim()
-        val selectedModel = model.trim()
+        val selectedModel = model
         if (key.isBlank() || key.length > 512 || key.any { it.code !in 33..126 } ||
             !modelPattern.matches(selectedModel) || messages.length() !in 1..20) {
             return Outcome.Failed(Failure.CONFIGURATION)
@@ -38,6 +38,7 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
         val body = JSONObject().put("model", selectedModel).put("messages", messages)
         if (reasoning != null) body.put("reasoning", reasoning)
         currentCoroutineContext().ensureActive()
+        val started = clock()
         val reply = try {
             transport.send(key, body.toString())
         } catch (e: CancellationException) {
@@ -48,24 +49,23 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
             return Outcome.Failed(Failure.TRANSPORT)
         }
         currentCoroutineContext().ensureActive()
-        return when (reply.code) {
+        val result = when (reply.code) {
             401, 403 -> Outcome.Failed(Failure.AUTHORIZATION)
             429 -> Outcome.Failed(Failure.RATE_LIMITED)
-            !in 200..299 -> Outcome.Failed(Failure.HTTP)
-            else -> parse(reply, selectedModel, reasoning != null)
+            200 -> parse(reply, selectedModel)
+            else -> Outcome.Failed(Failure.HTTP)
         }
+        currentCoroutineContext().ensureActive()
+        return if (clock() - started >= 20_000_000_000L) Outcome.Failed(Failure.TIMEOUT) else result
     }
 
-    private fun parse(reply: Reply, selectedModel: String, planning: Boolean): Outcome {
+    private fun parse(reply: Reply, selectedModel: String): Outcome {
         if (reply.oversized || reply.body.length > MAX_RESPONSE_BYTES)
             return Outcome.Failed(Failure.OVERSIZED)
         return try {
-            val tokens = JSONTokener(reply.body)
-            val root = JSONObject(tokens)
-            // The plan itself can be free text. Its HTTP envelope must be complete.
-            if (planning && (tokens.nextClean() != '\u0000' || '\u0000' in reply.body))
-                return Outcome.Failed(Failure.INVALID_RESPONSE)
-            if (root.has("error") || (root.has("model") && root.opt("model") != selectedModel))
+            StrictJson(reply.body).requireObject()
+            val root = JSONObject(reply.body)
+            if (root.has("error") || root.opt("model") != selectedModel)
                 return Outcome.Failed(Failure.INVALID_RESPONSE)
             val choices = root.optJSONArray("choices")
             val choice = choices?.takeIf { it.length() == 1 }?.optJSONObject(0)
@@ -77,10 +77,11 @@ internal class OpenRouterActionGateway(private val transport: Transport) {
                 else -> return Outcome.Failed(Failure.UNSUPPORTED_FINISH)
             }
             val message = choice.optJSONObject("message") ?: return Outcome.Failed(Failure.INVALID_RESPONSE)
+            if (message.has("error")) return Outcome.Failed(Failure.INVALID_RESPONSE)
             val text = message.opt("content") as? String
             if (text.isNullOrBlank()) Outcome.Failed(Failure.EMPTY_RESPONSE)
             else Outcome.Content(text)
-        } catch (_: JSONException) {
+        } catch (_: Exception) {
             Outcome.Failed(Failure.INVALID_RESPONSE)
         }
     }
