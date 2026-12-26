@@ -106,3 +106,5 @@ gradle :app:assembleDebug
 - X結果の[試験専用比較](scripts/x-shadow/README.md)を追加。製品未接続、隔離未確認のため実行保留。スマホ単体の標準経路とSeaArt 4枚固定（S04除外）は維持。
 
 - #284 の通常JUnitに XShadowValueTest を追加。合成値比較のみ。製品未接続、隔離試験は引き続き保留。
+
+- G1 / #284 の通常JUnitに旧48条件の正逆各100回を追加。[監査と集計条件](scripts/x-shadow/README.md)。隔離版は未実行。製品未接続。

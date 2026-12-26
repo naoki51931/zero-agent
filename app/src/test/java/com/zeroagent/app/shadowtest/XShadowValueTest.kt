@@ -252,21 +252,42 @@ private fun compare(pair: Input): Outcome {
 }
 
 class XShadowValueTest {
-    private fun verify(input: Input, old: String, published: String?, reason: String, reads: Int, id: String) {
+    private fun verify(input: Input, old: String, published: String?, reason: String, reads: Int, id: String): Outcome {
         val before = input.snapshot()
         assertEquals(id, old, XSearchEvidence.destination(input.first.nodes, input.first.query).name)
-        assertEquals(id, Outcome(published, reason, reads), compare(input))
+        val actual = compare(input)
+        assertEquals(id, Outcome(published, reason, reads), actual)
         assertEquals(id, before, input)
+        return actual
     }
 
     @Test fun original48() {
         val inputs = cases()
         assertEquals(48, inputs.size)
         assertEquals(inputs.keys.toList(), expected.map { it.substringBefore(' ') })
-        for (row in expected) {
-            val (id, old, value, reason, reads) = row.split(' ')
-            verify(inputs.getValue(id), old, value.takeUnless { it == "-" }, reason, reads.toInt(), id)
+        val baseline = inputs.mapValues { it.value.snapshot() }
+        var comparisons = 0
+        var released = 0
+        var held = 0
+        var readsTotal = 0
+        val orders = listOf(expected, expected.reversed())
+        repeat(100) { round ->
+            for ((direction, rows) in orders.withIndex()) {
+                for (row in rows) {
+                    val (id, old, value, reason, reads) = row.split(' ')
+                    val actual = verify(inputs.getValue(id), old, value.takeUnless { it == "-" },
+                        reason, reads.toInt(), "$round/$direction/$id")
+                    comparisons++
+                    readsTotal += actual.reads
+                    if (actual.published == null) held++ else released++
+                }
+                assertEquals(baseline, inputs)
+            }
         }
+        assertEquals(9600, comparisons)
+        assertEquals(800, released)
+        assertEquals(8800, held)
+        assertEquals(15400, readsTotal)
     }
 
     private val base = cases().getValue("ja")
