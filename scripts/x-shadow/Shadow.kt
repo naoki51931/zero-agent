@@ -55,7 +55,15 @@ private fun invalid(f: ReadFrame, field: Field, previous: ReadFrame?): String? =
 }
 
 // Closed fixture vocabulary. Never consult destination or its parsing helpers.
+private val resultIds = setOf(HEADER, ID + "search_results_title", ID + "search_results_query")
+private val emptyIds = setOf(ID + "search_results_empty", ID + "search_empty_state")
+private val blocked = setOf("tweet_compose", "tweet_composer", "tweet_content", "dm_composer",
+    "message_input", "login_password", "password", "login_button", "signup_button", "sign_in_button")
+    .map { ID + it }.toSet()
+
 private fun meaning(label: String): String = when (label) {
+    "「猫」の検索結果", "検索結果: 猫", "Search results matching 猫" -> "RESULTS"
+    "「猫」の検索結果はありません。", "No results matching 猫" -> "EMPTY"
     "検索結果：猫", "Search results for 猫" -> "RESULTS"
     "No results for 猫" -> "EMPTY"
     "検索結果：犬" -> "OTHER"
@@ -77,9 +85,10 @@ internal fun shadow(input: Input): Outcome {
 
         val visible = f.nodes.filter { it.visible }
         if (visible.any { it.password }) return reject("PASSWORD")
+        if (visible.any { it.resourceId in blocked }) return reject("BLOCKED")
         if (visible.any { it.editable && it.focused }) return reject("FOCUS")
         val markers = visible.filter {
-            !it.editable && (it.resourceId == HEADER || it.resourceId == ID + "search_results_empty")
+            !it.editable && (it.resourceId in resultIds || it.resourceId in emptyIds)
         }
         if (markers.isEmpty()) return reject("ABSENT")
         val current = markers.flatMap { node ->
@@ -90,7 +99,7 @@ internal fun shadow(input: Input): Outcome {
         if ("UNKNOWN" in kinds) return reject("UNKNOWN")
         if (kinds.size != 1) return reject("MIXED")
         if ("OTHER" in kinds) return reject("OTHER")
-        if (current.any { (id, label) -> (id == HEADER) != (meaning(label) == "RESULTS") })
+        if (current.any { (id, label) -> (id in resultIds) != (meaning(label) == "RESULTS") })
             return reject("KIND")
         if (previous != null && current != headers) return reject("CHANGED")
         headers = current

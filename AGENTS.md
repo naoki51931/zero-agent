@@ -60,3 +60,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 
 
 - scripts/x-shadow は固定mainの単体対照専用。事前配置ツール、参照監査と正規のオフライン隔離が揃うまで実行せず、Android CIと区別する。
+
+- #284 の通常JUnitは独立した値比較に限定し、scripts/x-shadow の実行や隔離証明と区別する。
