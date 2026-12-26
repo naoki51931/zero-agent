@@ -13,5 +13,9 @@ src=../../app/src/main/java/com/zeroagent/app
 } > "$d/Test.kt"
 echo 'package android.graphics
 class Rect { val isEmpty=false; fun centerX()=10; fun centerY()=10 }' > "$d/Rect.kt"
+if [[ ${1:-} == g7 ]]; then
+  python3 instrument.py "$d/Test.kt"
+  cp ../../app/src/test/java/com/zeroagent/app/OnceSearch.kt "$d/"
+fi
 kotlinc "$d"/*.kt -cp "${JSON_JAR:?}" -d "$d/classes"
 kotlin -cp "$d/classes:$JSON_JAR" TestKt

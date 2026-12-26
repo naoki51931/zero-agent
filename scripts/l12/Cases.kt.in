@@ -1,0 +1,44 @@
+private var comparison = false
+
+fun main() {
+    originalInputs()
+    comparison = true
+    originalInputs()
+    val word = "架空の青雲豆"
+    fun trial(id: String, typed: String? = word, offered: String = word, manual: Boolean = false,
+              event: String = id, allow: Boolean = false, label: String = "検索",
+              kind: String = "fill", history: String = "", reason: String = "候補") {
+        val service = Service("架空の一覧を調べて", label, history,
+            BrowserAction(kind, "[data-za-id=\"0\"]", offered, reason), event)
+        try {
+            service.compare(manual, typed, allow)
+        } catch (e: Throwable) {
+            throw AssertionError("$id manual=$manual", e)
+        }
+        println("G7 $id manual=$manual writes=${service.writes.size} records=${service.records}")
+    }
+    for (manual in listOf(false, true)) {
+        for (value in listOf(word, "Blue Bean", " 架空 豆 ", "豆".repeat(300)))
+            trial("exact", value, value, manual, allow=true)
+        trial("shared", manual=manual, label="検索 $word", allow=true)
+        trial("click", null, "", manual, kind="click", label="詳細", allow=true)
+        trial("301", "豆".repeat(301), "豆".repeat(301), manual)
+        trial("blank", "  ", "  ", manual)
+        trial("trim", " $word ", word, manual)
+        trial("normalize", "Ａ豆", "A豆", manual)
+        trial("addition", word, word+"花", manual)
+        trial("selection", "$word または架空豆", word, manual)
+        trial("screen-only", "別の豆", word, manual, label="検索 $word を入力")
+        trial("history-only", "別の豆", word, manual, history=word)
+        trial("explanation-only", "別の豆", word, manual, reason=word)
+        trial("memo", manual=manual, label="メモ")
+        for (event in listOf("unknown", "decline", "sensitive", "repeat-grant", "request",
+            "screen", "field", "app", "purpose", "goal", "edit", "settings", "change-back",
+            "cancel", "panel", "replace", "type", "target", "stopped", "stop", "late", "late-panel"))
+            trial(event, manual=manual)
+        trial("undetectable", manual=manual, allow=true)
+    }
+    for (event in listOf("generation", "password", "hidden", "readonly")) trial(event)
+    trial("old-button", manual=true)
+    trial("no-press", manual=true)
+}
