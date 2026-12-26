@@ -188,6 +188,14 @@ class CharacterDraftActivity : Activity() {
                 val count = repeatInput.text.toString().toIntOrNull()
                 if (count == null || count !in 1..20) { notify("1〜20回を指定してください"); return@button }
                 val settings = LocalSettings(this)
+                val current = settings.get("seaartPendingState")
+                if (current.endsWith("_unknown") || current in SeaArtAuthGate.observed || current == "download_requested") {
+                    notify("進行中または結果未確認です。再送しません")
+                    return@button
+                }
+                settings.put("seaartResumeState", "")
+                settings.put("seaartResumeSince", "")
+                settings.put("seaartModelConfirmed", "")
                 settings.put("seaartPendingId", id)
                 settings.put("seaartPendingPrompt", row.optString("prompt"))
                 settings.put("seaartPendingModel", modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" })
@@ -212,7 +220,8 @@ class CharacterDraftActivity : Activity() {
                 }
             })
             body.addView(button("SeaArt自動操作を中止") {
-                LocalSettings(this).put("seaartPendingState", "")
+                val settings = LocalSettings(this)
+                SeaArtRun.stop(settings, settings.get("seaartPendingState"))
                 notify("SeaArt操作を中止しました")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {

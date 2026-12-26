@@ -30,15 +30,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
 
     suspend fun advance() {
         var state = settings.get("seaartPendingState")
-        if (state.isBlank()) return
-        val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
-        if (since <= 0 || System.currentTimeMillis() - since > 15 * 60_000L) {
-            if (state in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
-                settings.put("seaartLastError", "今回の画像または保存を確認できず時間切れです。自動再送は行いません")
-                settings.put("seaartPendingState", "generation_result_unknown")
-            } else if (!state.endsWith("_unknown")) settings.put("seaartPendingState", "")
-            return
-        }
+        if (state !in SeaArtAuthGate.observed) return
+        if (SeaArtRun.expire(settings, state)) return
         // No LoRA requested: this is a configuration decision, not a UI
         // interaction. Skip before accessing Chrome's accessibility root,
         // which can be null while the IME/keyboard is active.
@@ -52,39 +45,88 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         try {
             if (root.packageName?.toString() != "com.android.chrome") return
             val nodes = mutableListOf<AccessibilityNodeInfo>()
-            fun walk(node: AccessibilityNodeInfo, depth: Int) {
-                if (depth > 40 || nodes.size >= 2500) return
-                nodes.add(node)
-                for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
-            }
-            walk(root, 0)
-            if (nodes.none { label(it).contains("SeaArt", true) || label(it).contains("seaart.ai", true) }) { trace("SeaArt marker missing state=$state nodes=${nodes.size}"); return }
-
-            // Credentials stay in Chrome. The pure gate sees only visibility and known markers.
-            val decision = SeaArtAuthGate.evaluate(
-                state = state,
-                resumeState = settings.get("seaartResumeState"),
-                nodes = nodes.asSequence().filter { it.isVisibleToUser }.map {
-                    SeaArtAuthGate.VisibleNode(label(it), it.isPassword)
+            // Browser UI and web content are separate trust domains. Never accept a
+            // URL printed by the page, an edited omnibox or a truncated authority.
+            var address: AccessibilityNodeInfo? = null
+            var pages = 0
+            var visited = 0
+            fun walk(node: AccessibilityNodeInfo, depth: Int, inPage: Boolean): Boolean {
+                if (++visited > 2500 || depth > 40) return false
+                if (!node.isVisibleToUser) return true
+                if (node.windowId != root.windowId || node.packageName != root.packageName) return false
+                val web = node.className?.toString() == "android.webkit.WebView"
+                if (web && !inPage) pages++
+                if (inPage || web) {
+                    nodes.add(node)
+                    // Descendants of form fields may repeat their contents.
+                    if (node.isPassword || node.isEditable) return true
+                } else if (node.viewIdResourceName == "com.android.chrome:id/url_bar") {
+                    if (address != null || node.isPassword || node.isFocused) return false
+                    address = node
+                    return true
                 }
+                val count = node.childCount
+                for (i in 0 until count) {
+                    if (!walk(node.getChild(i) ?: return false, depth + 1, inPage || web)) return false
+                }
+                return count == node.childCount
+            }
+            if (!walk(root, 0, false) || pages != 1) return
+            val url = address?.text?.toString() ?: return
+            if (!Regex("""(?i)(https://)?(www\.)?seaart\.ai/[^\s…]*""").matches(url) ||
+                url.contains("...")) return
+            val path = "/" + url.substringAfter("://").substringAfter('/').substringBefore('?').substringBefore('#')
+            val urlConfirmed = Regex("""/(?:[a-zA-Z-]+/)?create/image/?""").matches(path)
+            val home = Regex("""/(?:[a-zA-Z]{2}/?)?""").matches(path)
+            val detail = Regex("""/(?:[a-zA-Z-]+/)?models/detail/[^/]+/?""").matches(path)
+            fun compatible(step: String) = urlConfirmed ||
+                (home && step in setOf("awaiting_create", "awaiting_create_navigation")) ||
+                (detail && step in setOf("awaiting_model_menu", "awaiting_model_choice",
+                    "awaiting_model_verification", "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor")) ||
+                step in setOf("awaiting_download_detail", "awaiting_image_download_menu")
+            val markers = nodes.asSequence().flatMap { node ->
+                when {
+                    node.isPassword -> sequenceOf(SeaArtAuthGate.VisibleNode("", true))
+                    node.isEditable -> emptySequence()
+                    else -> sequenceOf(node.text, node.contentDescription).filterNotNull()
+                        .map { SeaArtAuthGate.VisibleNode(it.toString().trim(),
+                            actionable = node.isClickable || node.parent?.isClickable == true) }
+                }
+            }
+            val fields = nodes.filter { it.isEditable && !it.isPassword }
+            val fieldHint = Regex("(?i).*(prompt|プロンプト|何を創造|search lora|loraを検索|lora検索).*")
+            val unknownField = fields.any {
+                !fieldHint.matches(it.hintText?.toString().orEmpty())
+            }
+            if (!urlConfirmed && fields.isNotEmpty() && !unknownField) return
+            val saved = settings.get("seaartResumeState")
+            val decision = SeaArtAuthGate.evaluate(
+                state, saved,
+                if (unknownField || Regex("(?i)/(login|auth|signin|captcha|verify)(/|$)").containsMatchIn(path))
+                    sequenceOf(SeaArtAuthGate.VisibleNode("Sign in")) else markers
             )
             when (decision) {
                 is SeaArtAuthGate.Decision.Pause -> {
-                    settings.put("seaartResumeState", decision.resumeState)
-                    settings.put("seaartPendingState", SeaArtAuthGate.WAITING_STATE)
-                    settings.put("seaartLastError", "SeaArtに手動でログインしてください。認証後に自動再開します")
+                    settings.putAllDurably(
+                        "seaartResumeState" to decision.resumeState,
+                        "seaartResumeSince" to settings.get("seaartPendingSince"),
+                        "seaartPendingState" to SeaArtAuthGate.WAITING_STATE,
+                        "seaartLastError" to "SeaArtに手動でログインしてください。確認できない場合は保留します"
+                    )
                     trace("authentication required; paused")
                     return
                 }
                 is SeaArtAuthGate.Decision.Resume -> {
-                    settings.put("seaartPendingState", decision.state)
-                    settings.put("seaartResumeState", "")
-                    settings.put("seaartLastError", "")
+                    if (!compatible(decision.state) || settings.get("seaartResumeSince") != settings.get("seaartPendingSince")) return
+                    settings.putAllDurably(
+                        "seaartPendingState" to decision.state, "seaartResumeState" to "",
+                        "seaartResumeSince" to "", "seaartLastError" to ""
+                    )
                     trace("authenticated UI detected; resuming")
                     return
                 }
                 SeaArtAuthGate.Decision.Wait -> return
-                SeaArtAuthGate.Decision.Continue -> Unit
+                SeaArtAuthGate.Decision.Continue -> if (!compatible(state)) return
             }
 
             fun find(pattern: String): AccessibilityNodeInfo? {
@@ -137,7 +179,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             }
             // Chrome may truncate the address bar. The creation editor also exposes
             // a top model selector and image-generation controls; the home feed does not.
-            val urlConfirmed = nodes.any { label(it).contains("/create/image", true) }
+
             val topModel = nodes.any { inHeader(it) &&
                 Regex("(?i).*(GR-Illustrious|モデル|checkpoint|civedgemix|cityedgemix|model).*").matches(label(it)) }
             val editorControls = nodes.any { it.isVisibleToUser &&
@@ -147,7 +189,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             // truncated, so require both independent visual landmarks.
             val editorConfirmed = topModel && editorControls
             val onCreatePage = urlConfirmed || editorConfirmed
-            val onModelDetailPage = nodes.any { label(it).contains("/models/detail/", true) }
+            val onModelDetailPage = detail
             if (onModelDetailPage && state in setOf("awaiting_model_menu", "awaiting_model_choice",
                     "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor")) {
                 trace("model detail page detected; returning to creation editor without selecting model")
@@ -217,7 +259,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 trace("fallback gesture dispatched=$dispatched (navigation unverified)")
                 return dispatched
             }
-            val onModelDetail = nodes.any { label(it).contains("/models/detail", true) }
+            val onModelDetail = detail
             if (onModelDetail && state in setOf("awaiting_model_menu", "awaiting_model_choice", "awaiting_model_verification")) {
                 trace("model detail opened, not model applied; returning to editor")
                 settings.put("seaartModelConfirmed", "")
@@ -313,7 +355,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     if (++visits > 500 || depth > 18) { unknown = true; return }
                     for (index in 0 until parent.childCount) {
                         val child = parent.getChild(index)
-                        if (child == null) { unknown = true; continue }
+                        if (child == null || child !in nodes || child.isEditable || child.isPassword) { unknown = true; continue }
                         if (child.className?.toString()?.contains("Image", true) == true) {
                             if (!child.isVisibleToUser) unknown = true
                             else images.add(child to resultAsset(child))
@@ -422,7 +464,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         next("awaiting_editor")
                     } else {
                         val search = nodes.firstOrNull { it.isEditable && it.isVisibleToUser &&
-                            Regex("(?i).*(search lora|loraを検索|LoRA検索).*").matches(label(it)) }
+                            Regex("(?i).*(search lora|loraを検索|LoRA検索).*").matches(label(it) + " " + it.hintText) }
                         if (search != null) {
                             type(search, lora)
                             trace("searched LoRA: ${lora.take(60)}")
@@ -437,7 +479,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         val rect = Rect()
                         node.getBoundsInScreen(rect)
                         if (rect.top < 120 || rect.height() < 30 || rect.width() < 120) return false
-                        val description = label(node)
+                        val description = label(node) + " " + node.hintText?.toString().orEmpty()
                         if (Regex("(?i).*(search|検索|url|アドレス|address|lora|model|モデル).*").matches(description)) return false
                         return node.isEditable
                     }

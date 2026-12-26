@@ -27,3 +27,26 @@ class LocalSettings(context: Context) {
         prefs.edit().putString(name, value).apply()
     }
 }
+
+internal object SeaArtRun {
+    fun stop(settings: LocalSettings, state: String) {
+        val step = if (state == SeaArtAuthGate.WAITING_STATE) settings.get("seaartResumeState") else state
+        val terminal = when {
+            step.endsWith("_unknown") -> step
+            step == "download_requested" -> "download_result_unknown"
+            step in SeaArtAuthGate.downloads || (state == SeaArtAuthGate.WAITING_STATE && step !in SeaArtAuthGate.active) -> "generation_result_unknown"
+            else -> ""
+        }
+        settings.putAllDurably(
+            "seaartPendingState" to terminal, "seaartResumeState" to "", "seaartResumeSince" to "",
+            "seaartLastError" to if (terminal.isEmpty()) "" else "結果を確認できません。自動再送は行いません"
+        )
+    }
+
+    fun expire(settings: LocalSettings, state: String): Boolean {
+        val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
+        if (since > 0 && System.currentTimeMillis() - since in 0L..900_000L) return false
+        stop(settings, state)
+        return true
+    }
+}

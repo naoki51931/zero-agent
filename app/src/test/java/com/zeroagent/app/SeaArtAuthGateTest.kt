@@ -33,8 +33,8 @@ class SeaArtAuthGateTest {
             waiting, "awaiting_editor", sequenceOf(VisibleNode("ログアウト"))))
     }
 
-    @Test fun signedInMarkerUsesSafeDefaultWhenNoStepWasSaved() {
-        assertEquals(Decision.Resume("awaiting_create"), SeaArtAuthGate.evaluate(
+    @Test fun signedInMarkerWaitsWhenNoStepWasSaved() {
+        assertEquals(Decision.Wait, SeaArtAuthGate.evaluate(
             waiting, "", sequenceOf(VisibleNode("Sign out"))))
     }
 

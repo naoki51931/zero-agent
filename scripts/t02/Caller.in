@@ -1,0 +1,38 @@
+package com.zeroagent.app
+object System { var now=2000000L; fun currentTimeMillis()=now }
+class Intent(a:Int,b:String) { companion object { const val ACTION_VIEW=1 } }
+object Uri { fun parse(s:String)=s }
+object SeaArtDownloadImporter { class Result(val status:String); fun scan(c:Any):Result = error("unexpected import") }
+class ChromeAssistService: android.accessibilityservice.AccessibilityService() {
+    val body get()=this
+    val text="1"
+    val repeatInput get()=this
+    val loraInput get()=this
+    val modelInput get()=this
+    val id="job"
+    val row get()=this
+    fun optString(k:String)="fictional landscape prompt"
+    fun notify(s:String) {}
+    fun startActivity(i:Intent) { Count.launch++ }
+    val actions=mutableListOf<()->Unit>()
+    fun button(s:String,f:()->Unit)=f
+    fun addView(f:()->Unit) { actions.add(f) }
+    init { // BUTTONS
+    }
+    val event get()=this
+    val eventType=1
+    val minimizeForResearch:(()->Unit)?=null
+    val floatingDismissed=true
+    val panel:android.view.View?=null
+    val consentPanel=panel
+    var seaartNavigationPolling=false
+    var seaartImportPolling=false
+    var seaartFlowBusy=false
+    val scope get()=this
+    val queue=mutableListOf<suspend ()->Unit>()
+    fun launch(f:suspend ()->Unit) { queue.add(f) }
+    var tick:()->Unit={}
+    suspend fun delay(ms:Long) { System.now+=ms; tick(); tick={} }
+    fun event() { // EVENT
+    }
+}
