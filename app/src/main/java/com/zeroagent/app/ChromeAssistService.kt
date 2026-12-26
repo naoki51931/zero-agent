@@ -831,17 +831,13 @@ class ChromeAssistService : AccessibilityService() {
                         "Chromeアクセシビリティイベント受信 type=" + event.eventType + "\\n").takeLast(12000))
                 }
             }
-            if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return",
-                    "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
-                    "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu", "download_requested")) {
+            val runSince = LocalSettings(this).get("seaartPendingSince")
+            if (pending in SeaArtAuthGate.observed || pending == "download_requested") {
                 minimizeForResearch?.invoke()
                 if (!floatingDismissed) panel?.visibility = android.view.View.VISIBLE
                 consentPanel?.visibility = android.view.View.GONE
             }
-            if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu",
-                    "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_lora_menu", "awaiting_lora_choice",
-                    "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate",
-                    "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartNavigationPolling) {
+            if (pending in SeaArtAuthGate.observed && !seaartNavigationPolling) {
                 seaartNavigationPolling = true
                 scope.launch {
                     try {
@@ -852,20 +848,8 @@ class ChromeAssistService : AccessibilityService() {
                             delay(1500)
                             val prefs = LocalSettings(this@ChromeAssistService)
                             val current = prefs.get("seaartPendingState")
-                            if (current !in setOf("awaiting_create", "awaiting_create_navigation",
-                                    "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu",
-                                    "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
-                                    "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) break
-                            val since = prefs.get("seaartPendingSince").toLongOrNull() ?: 0L
-                            if (since <= 0L || System.currentTimeMillis() - since > 15 * 60_000L) {
-                                prefs.put("seaartActionLog", (prefs.get("seaartActionLog") +
-                                    "SeaArt poll ended: run timeout at state=" + current + "\\n").takeLast(12000))
-                                if (current in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
-                                    prefs.put("seaartLastError", "結果または保存を確認できず時間切れです。自動再送は行いません")
-                                    prefs.put("seaartPendingState", "generation_result_unknown")
-                                } else prefs.put("seaartPendingState", "")
-                                break
-                            }
+                            if (current !in SeaArtAuthGate.observed || prefs.get("seaartPendingSince") != runSince ||
+                                SeaArtRun.expire(prefs, current)) break
                             val activeRoot = rootInActiveWindow
                             val chromeForeground = activeRoot?.packageName?.toString() == "com.android.chrome"
                             // Do not recycle the service-owned active root before advance().
@@ -876,8 +860,7 @@ class ChromeAssistService : AccessibilityService() {
                                 } catch (error: Exception) {
                                     prefs.put("seaartActionLog", (prefs.get("seaartActionLog") +
                                         "SeaArt advance error state=" + current + " " +
-                                        error.javaClass.simpleName + ": " +
-                                        (error.message ?: "") + "\\n").takeLast(12000))
+                                        error.javaClass.simpleName + "\\n").takeLast(12000))
                                 } finally { seaartFlowBusy = false }
                             }
                         }
@@ -902,11 +885,14 @@ class ChromeAssistService : AccessibilityService() {
                     } finally { seaartImportPolling = false }
                 }
             }
-            if (pending in setOf("awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation", "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu") && !seaartFlowBusy) {
+            if (pending in SeaArtAuthGate.observed && !seaartFlowBusy) {
                 seaartFlowBusy = true
                 scope.launch {
                     try {
                         delay(900)
+                        val prefs = LocalSettings(this@ChromeAssistService)
+                        if (prefs.get("seaartPendingSince") != runSince ||
+                            prefs.get("seaartPendingState") != pending) return@launch
                         SeaArtAndroidFlow(this@ChromeAssistService).advance()
                     } finally { seaartFlowBusy = false }
                 }
@@ -917,10 +903,8 @@ class ChromeAssistService : AccessibilityService() {
         val isChrome = isSupportedScreen(event.packageName?.toString())
         if (isChrome) {
             browserTransitionToken++
-            val seaartActive = LocalSettings(this).get("seaartPendingState") in setOf(
-                "awaiting_create", "awaiting_create_navigation", "awaiting_model_menu", "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery", "awaiting_model_verification", "awaiting_editor_return",
-                "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
-                "awaiting_generate", "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu", "download_requested")
+            val seaartActive = LocalSettings(this).get("seaartPendingState") in
+                (SeaArtAuthGate.observed + "download_requested")
             if (seaartActive) minimizeForResearch?.invoke()
             panel?.visibility = android.view.View.VISIBLE
             if (!chromeActive) {
