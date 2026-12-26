@@ -16,12 +16,12 @@ internal class ReadSession<V : Any, D : Any> private constructor(
 
     interface Ticket
     class Capture
-    sealed class Pairing(val scope: Scope) : Ticket {
+    sealed class Pairing(val scope: Scope, val revision: Long) : Ticket {
         val first = Capture()
         val second = Capture()
     }
 
-    private class Issued(scope: Scope) : Pairing(scope)
+    private class Issued(scope: Scope, revision: Long) : Pairing(scope, revision)
 
     interface Source<V> {
         fun current(): Scope?
@@ -45,27 +45,65 @@ internal class ReadSession<V : Any, D : Any> private constructor(
     class Issuer<V : Any, D : Any>(source: Source<V>, compare: (V, V) -> D?) {
         val reader = ReadSession(source, compare)
 
-        // Only a fresh ledger event may replace the slot. Invalid events also fence it.
-        fun replace(scope: Scope?): Pairing? {
-            val next = scope?.takeIf { it.valid() }?.let { Issued(it) }
-            synchronized(reader.lock) {
-                reader.live = next
-                reader.phase = Phase.READY
-            }
-            return next
-        }
-
-        fun stop() { replace(null) }
+        // Ledger revisions order all events, including stop and consent restoration.
+        fun replace(revision: Long, scope: Scope): Pairing? = reader.transition(revision, scope)
+        fun stop(revision: Long) { reader.transition(revision, null) }
     }
 
-    class Record<D>(val ticket: Ticket, val decision: D, val tick: Long)
+    // Preserve only the most recently issued request key across stop/completion.
+    // Uniqueness beyond this slot belongs to the trusted ledger.
+    private class Key(scope: Scope) {
+        val job = scope.job
+        val generation = scope.generation
+        val operation = scope.operation
+        val request = scope.request
+
+        fun matches(s: Scope) = job == s.job && generation == s.generation &&
+            operation == s.operation && request == s.request
+    }
+
+    private var latest = 0L
+    private var lastKey: Key? = null
+
+    private fun transition(revision: Long, scope: Scope?): Pairing? = synchronized(lock) {
+        if (revision <= latest) return null
+        latest = revision
+        live = null
+        phase = Phase.READY
+        // Exhaustion is terminal. Never increment or wrap the external counter.
+        if (revision == Long.MAX_VALUE || scope == null || !scope.valid() ||
+            lastKey?.matches(scope) == true) return null
+        lastKey = Key(scope)
+        Issued(scope, revision).also { live = it }
+    }
+
+    sealed interface Record<D> {
+        val ticket: Ticket
+        val decision: D
+        val tick: Long
+    }
+
+    private class Accepted<D>(
+        override val ticket: Ticket, override val decision: D, override val tick: Long
+    ) : Record<D>
+
+    // Last successful commit only. No decision or snapshot is retained for reuse.
+    sealed interface Audit {
+        val revision: Long
+        val tick: Long
+    }
+
+    private class Entry(val pair: Pairing, override val tick: Long) : Audit {
+        override val revision = pair.revision
+    }
+
     private enum class Phase { READY, FIRST, SECOND, JUDGING }
     private val lock = Any()
     private var live: Pairing? = null
     private var phase = Phase.READY
-    private var record: Record<D>? = null
+    private var history: Entry? = null
 
-    fun lastCommit() = synchronized(lock) { record }
+    fun audit(ticket: Ticket): Audit? = synchronized(lock) { history?.takeIf { it.pair === ticket } }
 
     fun run(ticket: Ticket?, enabled: Boolean = false): Record<D>? {
         if (!enabled || Thread.currentThread().isInterrupted) return null
@@ -100,15 +138,22 @@ internal class ReadSession<V : Any, D : Any> private constructor(
             sample(stage)
             guard(stage)
             val root = checkNotNull(source.acquire())
+            var interrupted = false
             val proof = try {
                 guard(stage)
                 checkNotNull(root.scan())
             } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
+                interrupted = true
                 throw e
             } finally {
                 // Mandatory cleanup even when acquire or scan returned after revocation.
-                check(root.release())
+                val worker = Thread.currentThread()
+                val restore = interrupted || worker.isInterrupted
+                try {
+                    check(root.release())
+                } finally {
+                    if (restore) worker.interrupt()
+                }
             }
             guard(stage)
             check(proof.complete && proof.capture === capture &&
@@ -126,11 +171,12 @@ internal class ReadSession<V : Any, D : Any> private constructor(
             guard(Phase.SECOND, Phase.JUDGING)
             val decision = compare(first.value, second.value) ?: return null
             sample(Phase.JUDGING)
-            val accepted = Record(pair, decision, time)
+            val accepted = Accepted(pair, decision, time)
+            val entry = Entry(pair, time)
             if (Thread.currentThread().isInterrupted) return null
             return synchronized(lock) {
                 if (live !== pair || phase != Phase.JUDGING) return null
-                record = accepted
+                history = entry
                 live = null
                 accepted
             }

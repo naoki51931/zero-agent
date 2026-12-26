@@ -25,7 +25,7 @@ class ReadSessionTest {
         val judge = Judge()
         val issuer = Issuer(this, judge::compare)
         val reader = issuer.reader
-        val ticket = issuer.replace(base)!!
+        val ticket = issuer.replace(1, base)!!
         @Volatile var sourceLive = true
         var state = base
         var captures = listOf(ticket.first, ticket.second)
@@ -109,10 +109,10 @@ class ReadSessionTest {
         assertNull(f.reader.run(object : Ticket {}, true))
         assertNull(other.reader.run(f.ticket, true))
         assertNull(f.reader.run(other.ticket, true))
-        for (s in listOf(base.copy(job = 0), base.copy(generation = -1), base.copy(operation = 0),
+        for ((i, s) in listOf(base.copy(job = 0), base.copy(generation = -1), base.copy(operation = 0),
             base.copy(request = 0), base.copy(window = 0), base.copy(version = 0),
-            base.copy(epoch = 0), base.copy(start = -1), base.copy(expires = 0))) {
-            assertNull(f.issuer.replace(s))
+            base.copy(epoch = 0), base.copy(start = -1), base.copy(expires = 0)).withIndex()) {
+            assertNull(f.issuer.replace(2L + i, s))
             assertNull(f.run())
         }
         assertEquals(listOf(0, 0, 0), f.counts())
@@ -149,7 +149,7 @@ class ReadSessionTest {
             val f = Feed()
             f.times = f.times.take(4) + end
             assertNull(f.run())
-            assertNull(f.reader.lastCommit())
+            assertNull(f.reader.audit(f.ticket))
         }
     }
 
@@ -179,13 +179,13 @@ class ReadSessionTest {
             val f = Feed()
             assertNull(paused(f, point) {
                 assertNull(f.run())
-                f.issuer.stop()
+                f.issuer.stop(2)
             })
             val prefix = reference.take(reference.indexOf(point) + 1)
             val cleanup = if (point.startsWith("root") || point.startsWith("scan"))
                 listOf("release" + point.last()) else emptyList()
             assertEquals(prefix + cleanup, f.trace)
-            assertNull(f.reader.lastCommit())
+            assertNull(f.reader.audit(f.ticket))
         }
     }
 
@@ -215,16 +215,16 @@ class ReadSessionTest {
     @Test fun orderedRaces() {
         repeat(100) {
             val f = Feed()
-            assertNull(paused(f, "clock5") { f.issuer.stop() })
-            assertNull(f.reader.lastCommit())
+            assertNull(paused(f, "clock5") { f.issuer.stop(2) })
+            assertNull(f.reader.audit(f.ticket))
             assertEquals(listOf(2, 1, 5), f.counts())
             val g = Feed()
             val result = paused(g, "clock5") { assertNull(g.run()) }
             assertNotNull(result)
-            g.issuer.stop()
+            g.issuer.stop(2)
             assertEquals(listOf(2, 1, 5), g.counts())
-            assertSame(result, g.reader.lastCommit())
-            assertSame(g.ticket, result!!.ticket)
+            assertEquals(result!!.tick, g.reader.audit(g.ticket)!!.tick)
+            assertSame(g.ticket, result.ticket)
             assertEquals("ja", result.decision)
             assertEquals(3L, result.tick)
         }
@@ -237,10 +237,10 @@ class ReadSessionTest {
             val f = Feed()
             lateinit var fresh: Pairing
             assertNull(paused(f, "release1") {
-                f.issuer.stop()
-                f.issuer.replace(changed)
-                f.issuer.replace(base)
-                fresh = f.issuer.replace(base.copy(job = 11, generation = 12, request = 13))!!
+                f.issuer.stop(2)
+                f.issuer.replace(3, changed)
+                f.issuer.replace(1, base)
+                fresh = f.issuer.replace(4, base.copy(job = 11, generation = 12, request = 13))!!
             })
             assertNull(f.run())
             assertEquals(listOf(1, 0, 1), f.counts())
@@ -264,7 +264,7 @@ class ReadSessionTest {
                 val before = f.counts()
                 assertNull(f.run())
                 assertEquals(before, f.counts())
-                assertNull(f.reader.lastCommit())
+                assertNull(f.reader.audit(f.ticket))
             }
         }
     }
@@ -323,11 +323,11 @@ class ReadSessionTest {
                 if (it == "release1") when (gap) {
                     "equal" -> f.state = base.copy()
                     "issuer" -> f.captures = Feed().captures
-                    "ABA" -> { f.issuer.replace(base.copy(epoch = 9)); f.issuer.replace(base) }
+                    "ABA" -> { f.issuer.replace(2, base.copy(epoch = 9)); f.issuer.replace(1, base) }
                     "field" -> f.state = base.copy(field = Any())
-                    "swap" -> f.issuer.replace(base.copy(job = 10))
+                    "swap" -> f.issuer.replace(2, base.copy(job = 10))
                 }
-                if (it == "clock5" && gap == "stop") f.issuer.stop()
+                if (it == "clock5" && gap == "stop") f.issuer.stop(2)
             }
             assertNull(f.run())
             println("$gap split=${old.counts()} single=${f.counts()}")
@@ -380,7 +380,7 @@ class ReadSessionTest {
                     when (c.defect) {
                         "invalidate" -> f.hook = {
                             if (it == "current${c.at}") {
-                                if (old) f.state = base.copy(expires = 99) else f.issuer.stop()
+                                if (old) f.state = base.copy(expires = 99) else f.issuer.stop(2)
                             }
                         }
                         "expired" -> f.times = listOf(1, 2, 2, 5, 5)
@@ -396,6 +396,168 @@ class ReadSessionTest {
                 assertEquals(0, rejected)
                 assertEquals(0, unsafe)
             }
+        }
+    }
+
+    private fun Feed.bind(p: Pairing) {
+        state = p.scope
+        captures = listOf(p.first, p.second)
+        reads = 0
+        clocks = 0
+        checks = 0
+        releases = 0
+        judge.calls = 0
+        trace.clear()
+    }
+
+    @Test fun replayAfterStopOrCompletion() {
+        for (stop in listOf(true, false)) for (copy in listOf(true, false)) {
+            val f = Feed()
+            if (stop) f.issuer.stop(2) else assertNotNull(f.run())
+            val before = f.trace.toList()
+            val s = if (copy) base.copy() else base
+            for (revision in listOf(1L, 3L, 4L)) {
+                assertNull(f.issuer.replace(revision, s))
+                assertNull(f.run())
+            }
+            assertNull(f.issuer.replace(5, s.copy(window = 19, epoch = 10, field = Any())))
+            assertEquals(before, f.trace)
+        }
+    }
+
+    @Test fun limitsAndBackwards() {
+        repeat(100) {
+            val f = Feed()
+            val next = f.issuer.replace(Long.MAX_VALUE - 1, base.copy(request = 5))!!
+            for (r in listOf(Long.MIN_VALUE, -1, 0, 1, Long.MAX_VALUE - 2, Long.MAX_VALUE - 1)) {
+                f.issuer.stop(r)
+                assertNull(f.issuer.replace(r, base))
+                assertNull(f.run())
+            }
+            assertTrue(f.trace.isEmpty())
+            f.bind(next)
+            assertNotNull(f.reader.run(next, true))
+            val g = Feed()
+            assertNull(g.issuer.replace(Long.MAX_VALUE, base.copy(job = 2)))
+            assertNull(g.issuer.replace(Long.MIN_VALUE, base))
+            assertNull(g.issuer.replace(2, base.copy(request = 5)))
+            assertNull(g.run())
+            assertTrue(g.trace.isEmpty())
+        }
+    }
+
+    @Test fun legitimateTransitionsAndTicketAudit() {
+        val f = Feed()
+        var previous = f.ticket
+        assertNotNull(f.run())
+        val request = base.copy(request = 5)
+        val operation = request.copy(operation = 4)
+        val job = base.copy(job = 2)
+        val screen = job.copy(window = 8, version = 9, epoch = 10, field = Any(), request = 5)
+        val resume = screen.copy(request = 6)
+        for ((revision, scope) in listOf(2L to request, 3L to operation, 4L to job,
+            5L to screen, 7L to resume)) {
+            if (scope === resume) f.issuer.stop(6)
+            val p = f.issuer.replace(revision, scope)!!
+            f.bind(p)
+            var checked = false
+            f.hook = {
+                if (it == "scan1") {
+                    assertEquals(previous.revision, f.reader.audit(previous)!!.revision)
+                    assertNull(f.reader.audit(p))
+                    assertNull(f.reader.audit(Feed().ticket))
+                    checked = true
+                }
+            }
+            assertNotNull(f.reader.run(p, true))
+            assertTrue(checked)
+            assertNull(f.reader.audit(previous))
+            assertEquals(revision, f.reader.audit(p)!!.revision)
+            previous = p
+        }
+    }
+
+    @Test fun stopAndIssueOrders() {
+        repeat(100) {
+            for (oldFirst in listOf(false, true)) for (newFirst in listOf(false, true)) {
+                val f = Feed()
+                val old = if (oldFirst) f.issuer.replace(2, base.copy(request = 5))!! else null
+                val next = base.copy(job = 2)
+                if (!newFirst) f.issuer.stop(3)
+                val p = f.issuer.replace(4, next)!!
+                if (newFirst) f.issuer.stop(3)
+                assertNull(f.issuer.replace(2, base.copy(request = 5)))
+                assertNull(f.issuer.replace(4, base))
+                f.issuer.stop(4)
+                assertNull(f.reader.run(old, true))
+                assertNull(f.run())
+                assertTrue(f.trace.isEmpty())
+                f.bind(p)
+                assertNotNull(f.reader.run(p, true))
+            }
+            val g = Feed()
+            g.issuer.stop(2)
+            assertNull(g.issuer.replace(2, base.copy(job = 2)))
+            assertNull(g.run())
+            assertTrue(g.trace.isEmpty())
+        }
+    }
+
+    @Test fun concurrentReplayAndStaleWorker() {
+        repeat(100) {
+            val f = Feed()
+            lateinit var next: Pairing
+            assertNull(paused(f, "scan1") {
+                f.issuer.stop(3)
+                next = f.issuer.replace(4, base.copy(job = 2))!!
+                assertNull(f.issuer.replace(2, base))
+                assertNull(f.run())
+            })
+            assertEquals(1, f.releases)
+            assertEquals(listOf(1, 0, 1), f.counts())
+            f.bind(next)
+            f.hook = {}
+            val gate = CountDownLatch(1)
+            val rivals = List(4) {
+                FutureTask {
+                    check(gate.await(5, SECONDS))
+                    check(f.issuer.replace(4, next.scope.copy()) == null)
+                    f.reader.run(next, true)
+                }.also { task -> thread(isDaemon = true) { task.run() } }
+            }
+            gate.countDown()
+            assertEquals(1, rivals.count { it.get(5, SECONDS) != null })
+            assertEquals(listOf(2, 1, 5), f.counts())
+            assertEquals(4L, f.reader.audit(next)!!.revision)
+        }
+    }
+
+    @Test fun cleanupPreservesInterruption() {
+        for (case in 0..8) {
+            val f = Feed()
+            f.hook = {
+                if (it == "scan1") when (case) {
+                    0, 6 -> Thread.currentThread().interrupt()
+                    1, 2 -> throw InterruptedException()
+                }
+                if (it == "release1") when (case) {
+                    0, 1 -> Thread.interrupted()
+                    2 -> { Thread.interrupted(); error("cleanup") }
+                    3 -> throw InterruptedException()
+                    4 -> error("release")
+                    5 -> f.issuer.stop(2)
+                    6 -> { f.issuer.stop(2); Thread.interrupted() }
+                    7 -> Thread.currentThread().interrupt()
+                    8 -> { Thread.currentThread().interrupt(); error("release") }
+                }
+            }
+            val answer = f.run()
+            val flagged = Thread.interrupted()
+            assertNull("case $case", answer)
+            assertEquals("case $case", case != 4 && case != 5, flagged)
+            assertEquals(1, f.releases)
+            assertEquals(listOf(1, 0, 1), f.counts())
+            assertNull(f.reader.audit(f.ticket))
         }
     }
 }
