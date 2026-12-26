@@ -343,22 +343,28 @@ class ChromeAssistService : AccessibilityService() {
         } finally { items.forEach { it.recycle() } }
     }
 
+    private fun xScrollPage(query: String): XScrollProgress.Page? {
+        val root = rootInActiveWindow ?: return null
+        return try { XAccessibilityCollector.scrollPage(root, query) } finally { root.recycle() }
+    }
+
     /** Scroll a visible scrollable descendant rather than the non-scrollable root. */
     private fun scrollXResults(): Boolean {
         val root = rootInActiveWindow ?: return false
         try {
             if (root.packageName?.toString() != "com.twitter.android") return false
-            fun scroll(node: AccessibilityNodeInfo, depth: Int): Boolean {
-                if (depth > 25 || !node.isVisibleToUser) return false
+            // null means no target. A refused action must not fall through to another node.
+            fun scroll(node: AccessibilityNodeInfo, depth: Int): Boolean? {
+                if (depth > 25 || !node.isVisibleToUser) return null
                 for (i in 0 until node.childCount) {
                     val child = node.getChild(i) ?: continue
-                    try { if (scroll(child, depth + 1)) return true }
+                    try { scroll(child, depth + 1)?.let { return it } }
                     finally { child.recycle() }
                 }
-                return node.isScrollable &&
-                    node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                if (!node.isScrollable) return null
+                return node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             }
-            return scroll(root, 0)
+            return scroll(root, 0) == true
         } finally { root.recycle() }
     }
 
@@ -472,21 +478,17 @@ class ChromeAssistService : AccessibilityService() {
                     XResultRecovery.Outcome.RESULTS -> Unit
                 }
                 log.record("search_results_verified", "index=$queryIndex")
-                var previousScreen: String? = null
+                val progress = XScrollProgress()
+                var expected: XScrollProgress.Page? = null
                 for (page in 1..5) {
                     if (!xResearchActive || token != xResearchToken) break@queries
-                    if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                    val current = xScrollPage(query)
+                    if (current == null || (expected != null && current != expected)) {
                         incomplete = true
                         log.record("research_stopped", "result_surface_changed; page=$page")
                         break@queries
                     }
-                    val before = screenFingerprint().orEmpty()
-                    // Scroll acceptance alone does not prove a new page.
-                    if (previousScreen != null && (before.isBlank() || before == previousScreen)) {
-                        incomplete = true
-                        log.record("research_stopped", "scroll_progress_unconfirmed; page=$page")
-                        break@queries
-                    }
+                    progress.remember(current)
                     val relevant = hasRelevantResult(query)
                     // A text-only gate misses image posts and cards with split accessibility labels.
                     val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
@@ -560,7 +562,7 @@ class ChromeAssistService : AccessibilityService() {
                         memory.record("x.com", query, "screenshot", "", screenshot, "unknown",
                             "Screen captured; $recorded text candidates linked, unverified")
                     }
-                    memory.record("x.com", query, "read-results", "", before.take(80),
+                    memory.record("x.com", query, "read-results", "", "visiblePosts=${current.posts.size}",
                         "unknown",
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
@@ -571,7 +573,13 @@ class ChromeAssistService : AccessibilityService() {
                         break@queries
                     }
                     if (page < 5) {
-                        previousScreen = before
+                        val origin = xScrollPage(query)
+                        if (origin == null || origin.posts != current.posts) {
+                            incomplete = true
+                            log.record("research_stopped", "result_changed_before_scroll; page=$page")
+                            break@queries
+                        }
+                        progress.remember(origin)
                         val scrolled = scrollXResults()
                         log?.record("scroll", "page=" + page + "; success=" + scrolled)
                         if (!scrolled) {
@@ -580,7 +588,17 @@ class ChromeAssistService : AccessibilityService() {
                             message?.text = "スクロールできず停止（画面 " + page + "/5）。ログ: " + log.location()
                             break@queries
                         }
-                        delay(1600)
+                        expected = progress.awaitNext(
+                            origin,
+                            active = { xResearchActive && token == xResearchToken },
+                            pause = { delay(it) },
+                            read = { xScrollPage(query) }
+                        )
+                        if (expected == null) {
+                            incomplete = true
+                            log.record("research_stopped", "scroll_progress_unconfirmed; page=$page")
+                            break@queries
+                        }
                     }
                 }
                 }

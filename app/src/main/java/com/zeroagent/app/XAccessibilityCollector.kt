@@ -12,6 +12,46 @@ object XAccessibilityCollector {
     private val likesPattern = Regex("(?:^|\\s)([\\d,.]+\\s*[KMB万億]?)\\s*(?:likes?|いいね)(?:\\s|$)", RegexOption.IGNORE_CASE)
     private val likesPrefix = Regex("(?:likes?|いいね)\\s*[:：]?\\s*([\\d,.]+\\s*[KMB万億]?)", RegexOption.IGNORE_CASE)
 
+    /** Reject unsafe trees before reading any labels. Read only result markers until query confirmation. */
+    internal fun scrollPage(root: AccessibilityNodeInfo, query: String): XScrollProgress.Page? {
+        val headers = mutableListOf<AccessibilityNodeInfo>()
+        var visited = 0
+        fun inspect(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (++visited > 900 || depth > 24) return false
+            if (!node.isVisibleToUser) return true
+            if (node.packageName?.toString() != "com.twitter.android" || node.isEditable || node.isPassword)
+                return false
+            val marker = XSearchEvidence.Node(resourceId = node.viewIdResourceName.orEmpty())
+            if (XSearchEvidence.isBlocked(listOf(marker))) return false
+            if (XSearchEvidence.isResultMarker(marker)) headers.add(AccessibilityNodeInfo.obtain(node))
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: return false
+                try { if (!inspect(child, depth + 1)) return false } finally { child.recycle() }
+            }
+            return true
+        }
+
+        try {
+            if (!inspect(root, 0)) return null
+            val markers = headers.map {
+                XSearchEvidence.Node(resourceId = it.viewIdResourceName.orEmpty(),
+                    text = it.text?.toString().orEmpty(), description = it.contentDescription?.toString().orEmpty())
+            }
+            if (XSearchEvidence.destination(markers, query) != XSearchEvidence.Destination.RESULTS) return null
+            val posts = collectVerified(root).map { it.status.id }.toSet()
+            val anchors = collectImageAnchors(root) ?: return null
+            val bounds = android.graphics.Rect().also(root::getBoundsInScreen)
+            val viewport = XImageAssociationGuard.Box(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            val media = anchors.filter { a ->
+                a.postId in posts && viewport.contains(a.card) && a.card.contains(a.media) &&
+                    anchors.none { it !== a && (it.mediaHash == a.mediaHash || it.media.overlaps(a.media)) }
+            }
+            return XScrollProgress.Page(posts, media.toSet())
+        } finally {
+            headers.forEach { it.recycle() }
+        }
+    }
+
     /** Structured records require a trusted visible card, not flattened neighboring labels. */
     internal fun collectVerified(root: AccessibilityNodeInfo): List<XPostRecordEvidence.Record> {
         if (root.packageName?.toString() != "com.twitter.android") return emptyList()

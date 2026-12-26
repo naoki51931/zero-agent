@@ -75,10 +75,12 @@ internal object XSearchEvidence {
         }
     }
 
+    fun isResultMarker(node: Node): Boolean = node.visible && !node.editable && id(node) in resultIds
+
     fun destination(nodes: List<Node>, query: String): Destination {
         if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
             return Destination.UNCONFIRMED
-        val markers = nodes.filter { it.visible && !it.editable && id(it) in resultIds }.flatMap(::labels)
+        val markers = nodes.filter(::isResultMarker).flatMap(::labels)
         val matches = markers.mapNotNull { label ->
             found.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
                 ?.let { Destination.RESULTS to quotedQuery(it) }
