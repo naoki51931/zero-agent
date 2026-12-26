@@ -11,6 +11,12 @@ private class AccessibilityNodeInfo(var text: String = "", var viewIdResourceNam
     }
     // Model window/source equality independently of the logical destination.
     var source = Any()
+    var uniqueId: String? = null
+    var clipped = false
+    var missingChild = -1
+    var refreshOK = true
+    var accepts = true
+    var attempts = 0
     var destination: () -> AccessibilityNodeInfo = { this }
     override fun equals(other: Any?) = other is AccessibilityNodeInfo &&
         windowId == other.windowId && source === other.source
@@ -26,21 +32,32 @@ private class AccessibilityNodeInfo(var text: String = "", var viewIdResourceNam
     val isClickable = false
     val children = mutableListOf<AccessibilityNodeInfo>()
     val childCount get() = children.size
-    fun getChild(i: Int) = children.getOrNull(i)
-    fun getBoundsInScreen(r: android.graphics.Rect) {}
+    fun getChild(i: Int) = if (i == missingChild) null else children.getOrNull(i)
+    fun getBoundsInScreen(r: android.graphics.Rect) { if (clipped) r.left = -10 }
     fun recycle() {}
     var refreshHook = {}
-    fun refresh(): Boolean { refreshHook(); return true }
+    fun refresh(): Boolean { refreshHook(); return refreshOK }
     val writes = mutableListOf<String>()
     fun performAction(kind: Int, args: Bundle): Boolean {
         check(kind == ACTION_SET_TEXT)
+        attempts++
+        if (!accepts) return false
         destination().writes += args.value
         return true
     }
 }
 private class LocalSettings(owner: Any) { fun get(k: String) = "fixture" }
-private class JSONObject { fun put(k: String, v: Any) = this }
-private class JSONArray { fun put(o: JSONObject) {} }
+private class JSONObject {
+    var outcome = ""
+    fun put(k: String, v: Any) = apply { if (k == "outcome") outcome = v.toString() }
+}
+private class JSONArray(input: String = "[]") {
+    private val entries = mutableListOf<JSONObject>()
+    fun length() = entries.size
+    fun optJSONObject(i: Int) = entries.getOrNull(i)
+    fun put(o: JSONObject) { entries += o }
+    override fun toString() = entries.lastOrNull()?.outcome.orEmpty()
+}
 private class BrowserAction(val value: String) {
     val type = "fill"
     val selector = "[data-za-id=\"0\"]"
@@ -50,7 +67,21 @@ private class Fixture {
     val field = AccessibilityNodeInfo("Search", "fixture:id/query")
     val url = AccessibilityNodeInfo("https://example.invalid/a", "fixture:id/url_bar")
     val root = AccessibilityNodeInfo().apply { children.addAll(listOf(field, url)) }
-    val rootInActiveWindow = root
+    var active = root
+    val rootInActiveWindow get() = active
+    var handoff = false
+    val MODE_PRIVATE = 0
+    fun getSharedPreferences(name: String, mode: Int) = this
+    fun getString(key: String, default: String) = default
+    fun edit() = this
+    fun putString(key: String, outcome: String) = apply {
+        check(key == "history")
+        if (outcome == "screen_changed" || outcome == "no_change") successes++
+    }
+    fun apply() {}
+    val Uri get() = this
+    fun parse(s: String) = this
+    val host = "example.invalid"
     val scope = this
     val resources = this
     val displayMetrics = this
@@ -83,18 +114,23 @@ private class Fixture {
         if (o != "failed") successes++
     }
     // SERVICE
-    fun stop() { runToken++; autoRunning = false; proposedIndex = null; proposedAction = null }
+    fun stop() { isEnabled = false; runToken++; autoRunning = false; proposedIndex = null; proposedAction = null }
     fun run(auto: Boolean, change: Fixture.() -> Unit) {
+        runGoal = "fiction"
         autoRunning = auto
         stepsRemaining = 1
         if (auto) field.refreshHook = { if (++calls == 2) change() }
         analyze(auto)
         if (!auto) {
             field.refreshHook = { change() }
-            clickApproved()
-            clickApproved()
+            if (approveManually) {
+                clickApproved()
+                clickApproved()
+            }
         }
     }
+    fun autoRunningForTest() = autoRunning
+    var approveManually = true
     var calls = 0
 }
 fun main(args: Array<String>) {
@@ -146,17 +182,19 @@ fun main(args: Array<String>) {
 }
 
 // Characterization of two frozen versions. A reproduced wrong write is not a safety pass.
-private fun compatibility(base: Boolean) {
+private fun compatibility(base: Boolean, direct: Boolean = false) {
     for (auto in listOf(false, true)) {
         fun probe(name: String, before: String, after: String,
                   setup: Fixture.() -> Unit = {}, change: Fixture.() -> Unit = {}) {
             val f = Fixture().apply(setup)
+            f.handoff = direct
             f.run(auto, change)
+            if (direct) check(f.field.attempts == 0 && f.root.children.all { it.attempts == 0 })
             // Count by reference here: distinct() would hide equal replacement handles.
             val others = f.root.children.filter { it !== f.field }.flatMap { it.writes }
             val actual = "${f.field.writes.size}/${others.size}/${f.successes}"
             println("${if (auto) "auto" else "manual"} $name $actual")
-            check(actual == if (base) before else after)
+            check(actual == if (direct) "0/0/0" else if (base) before else after)
         }
         val written = "1/0/1"
         val blocked = "0/0/0"
