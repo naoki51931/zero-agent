@@ -1,0 +1,53 @@
+package com.zeroagent.app
+
+// id, old destination, published shadow (- = none), reason, TREE reads
+internal val expected = """
+ja RESULTS RESULTS OK 2
+en RESULTS RESULTS OK 2
+duplicate RESULTS RESULTS OK 2
+empty EMPTY EMPTY OK 2
+other UNCONFIRMED - OTHER 1
+mixed UNCONFIRMED - MIXED 1
+both UNCONFIRMED - MIXED 1
+hidden UNCONFIRMED - ABSENT 1
+body UNCONFIRMED - ABSENT 1
+password UNCONFIRMED - PASSWORD 1
+focus UNCONFIRMED - FOCUS 1
+editable UNCONFIRMED - ABSENT 1
+foreign UNCONFIRMED - ABSENT 1
+unknown RESULTS - UNKNOWN 1
+kind RESULTS - KIND 1
+swap RESULTS - FIELD 2
+swapChanged RESULTS - FIELD 2
+changed RESULTS - CHANGED 2
+window RESULTS - WINDOW 2
+app RESULTS - APP 2
+background RESULTS - BACKGROUND 2
+notification RESULTS - NOTIFICATION 2
+lock RESULTS - LOCK 2
+auth RESULTS - AUTH 2
+version RESULTS - VERSION 2
+epoch RESULTS - EPOCH 2
+gen RESULTS - GEN 2
+job RESULTS - JOB 2
+request RESULTS - REQUEST 2
+query RESULTS - QUERY 2
+reuse RESULTS - REUSE 2
+missing RESULTS - MISSING 2
+missingFirst RESULTS - MISSING 1
+unissued RESULTS - TICKET 2
+ref RESULTS - REF 2
+partial RESULTS - PARTIAL 2
+partialFirst RESULTS - PARTIAL 1
+expired RESULTS - EXPIRED 2
+backward RESULTS - BACKWARD 2
+tie RESULTS - TIE 2
+owner RESULTS - OWNER 2
+consent RESULTS - CONSENT 2
+stop0 RESULTS - STOP 0
+stop1 RESULTS - STOP 1
+stop2 RESULTS - STOP 2
+cancel0 RESULTS - CANCEL 0
+cancel1 RESULTS - CANCEL 1
+cancel2 RESULTS - CANCEL 2
+""".trim().lines()
