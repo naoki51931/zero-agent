@@ -1,0 +1,65 @@
+    // A synthetic owner, not an Android identity API. No label inference.
+    private var context = SearchContext(7, 8, 9, "com.android.chrome", "A", true)
+    private lateinit var gate: OnceSearch
+    private var button: SearchDisplay? = null
+    private var suggestions = 0
+    private var verifications = 0
+    private var clicks = 0
+
+    private fun snapshot(action: BrowserAction, index: Int) =
+        SearchDisplay(context, action.type, action.selector, nodeLabels[index], action.value)
+
+    private fun change() {
+        when (event) {
+            "request" -> context = context.copy(request = 10)
+            "screen" -> context = context.copy(observation = 10)
+            "app" -> context = context.copy(app = "架空アプリ")
+            "field" -> context = context.copy(field = "B")
+            "purpose" -> context = context.copy(searchConfirmed = false)
+            "goal", "edit", "settings", "change-back" -> context = context.copy(revision = 10)
+            "panel", "cancel" -> gate.cancel()
+            "replace" -> proposedAction = reply.copy(value = "架空の白雲豆")
+            "type" -> proposedAction = reply.copy(type = "click")
+            "target" -> nodeLabels = listOf("別の欄")
+            "undetectable" -> rootInActiveWindow.destination = "B" // same observable evidence
+        }
+    }
+
+    fun compare(manual: Boolean, typed: String?, expectAction: Boolean) {
+        autoRunning = !manual
+        context = context.copy(searchConfirmed = event !in setOf("memo", "unknown"))
+        gate = OnceSearch(context, manual)
+        if (event == "stopped") stop()
+        if (typed != null && event != "decline") {
+            val issued = gate.confirmSearch(context, typed, event != "sensitive")
+            check(issued == (typed.isNotBlank() && typed.length <= 300 &&
+                event !in setOf("stopped", "sensitive", "memo", "unknown")))
+            if (event == "repeat-grant") check(!gate.confirmSearch(context, typed, true))
+        }
+        check(writes.isEmpty() && records == 0 && suggestions == 0)
+        if (event == "stopped") return
+        // Leave a retry slot open on denials so an accidental recovery is visible.
+        stepsRemaining = if (expectAction) 1 else 2
+        analyze(!manual)
+        check(!pending && !message!!.text.startsWith("解析エラー"))
+        if (manual) {
+            check(writes.isEmpty() && clicks == 0 && records == 0)
+            if (event == "late" || event == "late-panel") check(button == null)
+            button?.let { displayed ->
+                check(approve!!.isEnabled)
+                check(displayed.value == reply.value && displayed.label == label)
+                val shown = if (reply.type == "fill") displayed.value else "なし"
+                check(message!!.text == "AI提案: ${reply.explanation}\n操作: ${displayed.kind} / 対象: $label\n入力: $shown")
+                change()
+                if (event == "stop") stop()
+                val pressed = if (event == "old-button") displayed.copy() else displayed
+                if (event != "no-press" && gate.press(pressed, context)) clickApproved()
+                if (event != "no-press") check(!gate.press(displayed, context))
+                check(!clickApproved())
+            }
+        }
+        check(verifications == (if (manual) 0 else 1) && suggestions == 1 && records == if (expectAction) 1 else 0)
+        check(clicks == if (expectAction && reply.type == "click") 1 else 0)
+        check(writes == if (expectAction && reply.type == "fill") listOf(reply.value) else emptyList())
+        if (writes.isNotEmpty()) check(rootInActiveWindow.deliveries.single() == if (event == "undetectable") "B" else "A")
+    }
