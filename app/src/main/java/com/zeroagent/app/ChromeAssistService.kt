@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -248,7 +249,7 @@ class ChromeAssistService : AccessibilityService() {
         finally { items.forEach { it.recycle() } }
     }
 
-    private data class XCaptureEvidence(val uri: String, val imageAnchors: List<XImageAssociationGuard.Anchor>)
+    private val xCaptures = XCaptureGate()
 
     private fun xImageFrame(query: String): XImageAssociationGuard.Frame? {
         if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) return null
@@ -266,9 +267,8 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     /** Screenshot evidence is a page capture, not proof of a particular post. */
-    private suspend fun captureResearchEvidence(query: String, token: Int): XCaptureEvidence? {
+    private suspend fun captureResearchEvidence(query: String, batch: XCaptureGate.Batch): String? {
         if (Build.VERSION.SDK_INT < 30) return null
-        val beforeFrame = xImageFrame(query)
         return suspendCancellableCoroutine { continuation ->
             takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
@@ -276,8 +276,7 @@ class ChromeAssistService : AccessibilityService() {
                         try {
                             val buffer = result.hardwareBuffer
                             try {
-                                if (!continuation.isActive || !xResearchActive || token != xResearchToken ||
-                                    xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                                if (!continuation.isActive || !batch.receive { xImageFrame(query) }) {
                                     if (continuation.isActive) continuation.resume(null)
                                     return
                                 }
@@ -285,6 +284,7 @@ class ChromeAssistService : AccessibilityService() {
                                     ?: error("Cannot decode screenshot")
                                 val bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false)
                                 try {
+                                    check(continuation.isActive && batch.live())
                                     val values = ContentValues().apply {
                                         put(MediaStore.Downloads.DISPLAY_NAME, "zero_agent_x_" + System.currentTimeMillis() + ".png")
                                         put(MediaStore.Downloads.MIME_TYPE, "image/png")
@@ -293,22 +293,21 @@ class ChromeAssistService : AccessibilityService() {
                                     }
                                     val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                                         ?: error("Cannot create screenshot")
-                                    try {
-                                        contentResolver.openOutputStream(uri)?.use { stream ->
-                                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
-                                        } ?: error("Cannot write screenshot")
-                                        contentResolver.update(uri, ContentValues().apply {
-                                            put(MediaStore.Downloads.IS_PENDING, 0)
-                                        }, null, null)
-                                        if (continuation.isActive) {
-                                            val anchors = XImageAssociationGuard.associate(
-                                                beforeFrame, xImageFrame(query), bitmap.width, bitmap.height
-                                            )
-                                            continuation.resume(XCaptureEvidence(uri.toString(), anchors))
+                                    check(continuation.isActive && batch.reserve(uri.toString()))
+                                    check(XLocalImageAssociations.unused(this@ChromeAssistService, uri.toString()))
+                                    check(continuation.isActive && batch.live())
+                                    contentResolver.openOutputStream(uri)?.use { stream ->
+                                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+                                    } ?: error("Cannot write screenshot")
+                                    check(continuation.isActive && batch.live())
+                                    val updated = contentResolver.update(uri, ContentValues().apply {
+                                        put(MediaStore.Downloads.IS_PENDING, 0)
+                                    }, null, null)
+                                    if (continuation.isActive) {
+                                        val saved = batch.published(uri.toString(), updated, bitmap.width, bitmap.height) {
+                                            xImageFrame(query)
                                         }
-                                    } catch (e: Exception) {
-                                        contentResolver.delete(uri, null, null)
-                                        throw e
+                                        continuation.resume(saved)
                                     }
                                 } finally { bitmap.recycle() }
                             } finally { buffer.close() }
@@ -398,7 +397,7 @@ class ChromeAssistService : AccessibilityService() {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
                 var incomplete = false
-                for ((queryIndex, query) in terms.withIndex()) {
+                queries@ for ((queryIndex, query) in terms.withIndex()) {
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
                 val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
@@ -480,28 +479,23 @@ class ChromeAssistService : AccessibilityService() {
                     val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
                     // A text-only gate misses image posts and cards with split accessibility labels.
-                    val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
-                    val screenshot = capture?.uri
-                    log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
-                    if (screenshot != null) capturedScreens++
-                    else {
-                        incomplete = true
-                        log.record("capture_unavailable", "page=" + page + "; screenshot failed or timed out")
+                    val batch = xCaptures.begin(coroutineContext.job, xImageFrame(query)) {
+                        xResearchActive && token == xResearchToken
                     }
-                    if (!xResearchActive || token != xResearchToken ||
+                    val screenshot = withTimeoutOrNull(12000L) { captureResearchEvidence(query, batch) }
+                    log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; confirmed=" + (screenshot != null))
+                    if (screenshot == null || !batch.live() ||
                         xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
-                        // Drop only the screenshot created by this interrupted collection.
-                        if (screenshot != null) runCatching { contentResolver.delete(android.net.Uri.parse(screenshot), null, null) }
                         incomplete = true
-                        log.record("research_stopped", "result_surface_changed_after_capture; page=$page")
-                        break
+                        log.record("research_stopped", "capture_unconfirmed; page=$page")
+                        break@queries
                     }
-                    val saved = if (screenshot != null) xCollect(query) else 0
-                    if (screenshot != null) {
-                        val linkedRegions = capture?.imageAnchors?.takeIf { it.isNotEmpty() }
-                            ?.let { anchors -> runCatching {
-                                XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
-                            }.getOrDefault(0) } ?: 0
+                    capturedScreens++
+                    val saved = xCollect(query)
+                    val linkedRegions = batch.record(coroutineContext.job, screenshot, { xImageFrame(query) }) { uri, anchors ->
+                        XLocalImageAssociations.record(this@ChromeAssistService, uri, anchors)
+                    }
+                    if (linkedRegions != null) {
                         log.record("local_image_regions", "page=$page; linked=$linkedRegions")
                         val identified = xCollectVerified(query)
                         log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
@@ -550,6 +544,10 @@ class ChromeAssistService : AccessibilityService() {
                         }
                         memory.record("x.com", query, "screenshot", "", screenshot, "unknown",
                             "Screen captured; $recorded text candidates linked, unverified")
+                    } else {
+                        incomplete = true
+                        log.record("research_stopped", "association_unconfirmed; page=$page")
+                        break@queries
                     }
                     memory.record("x.com", query, "read-results", "", before.take(80),
                         "unknown",
@@ -812,6 +810,10 @@ class ChromeAssistService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // Content notifications alone also cover normal like-count changes.
+        if (xResearchActive && (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED &&
+                    event.packageName?.toString() == "com.twitter.android"))) xCaptures.changed()
         if (event.packageName?.toString() == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.contains("XResearchResultsActivity") == true) {
@@ -1322,7 +1324,7 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() { xCaptures.changed() }
     override fun onDestroy() {
         autoRunning = false
         runToken++
