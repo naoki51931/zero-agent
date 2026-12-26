@@ -398,7 +398,8 @@ class ChromeAssistService : AccessibilityService() {
                 log.record("research_started", "queries=" + terms.size)
                 var capturedScreens = 0
                 var incomplete = false
-                for ((queryIndex, query) in terms.withIndex()) {
+                queries@ for ((queryIndex, query) in terms.withIndex()) {
+                if (!xResearchActive || token != xResearchToken) break
                 message?.text = "X検索 ${queryIndex + 1}/${terms.size}: $query"
                 log?.record("query_started", "index=" + queryIndex + "; length=" + query.length)
                 val prepared = xPrepareSearch(terms.getOrNull(queryIndex - 1)) {
@@ -423,6 +424,7 @@ class ChromeAssistService : AccessibilityService() {
                 }
                 if (!xResearchActive || token != xResearchToken) break
                 if (!filled) {
+                    incomplete = true
                     log.record("research_stopped", "search_input_missing")
                     message?.text = "検索欄を手動で開いてから再実行してください"
                     memory.record("x.com", query, "search-input", "", "", "failed", "検索欄が見つからない")
@@ -470,21 +472,27 @@ class ChromeAssistService : AccessibilityService() {
                     XResultRecovery.Outcome.RESULTS -> Unit
                 }
                 log.record("search_results_verified", "index=$queryIndex")
+                var previousScreen: String? = null
                 for (page in 1..5) {
-                    if (!xResearchActive || token != xResearchToken) break
+                    if (!xResearchActive || token != xResearchToken) break@queries
                     if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
                         incomplete = true
                         log.record("research_stopped", "result_surface_changed; page=$page")
-                        break
+                        break@queries
                     }
                     val before = screenFingerprint().orEmpty()
+                    // Scroll acceptance alone does not prove a new page.
+                    if (previousScreen != null && (before.isBlank() || before == previousScreen)) {
+                        incomplete = true
+                        log.record("research_stopped", "scroll_progress_unconfirmed; page=$page")
+                        break@queries
+                    }
                     val relevant = hasRelevantResult(query)
                     // A text-only gate misses image posts and cards with split accessibility labels.
                     val capture = withTimeoutOrNull(12000L) { captureResearchEvidence(query, token) }
                     val screenshot = capture?.uri
                     log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
-                    if (screenshot != null) capturedScreens++
-                    else {
+                    if (screenshot == null) {
                         incomplete = true
                         log.record("capture_unavailable", "page=" + page + "; screenshot failed or timed out")
                     }
@@ -494,8 +502,9 @@ class ChromeAssistService : AccessibilityService() {
                         if (screenshot != null) runCatching { contentResolver.delete(android.net.Uri.parse(screenshot), null, null) }
                         incomplete = true
                         log.record("research_stopped", "result_surface_changed_after_capture; page=$page")
-                        break
+                        break@queries
                     }
+                    if (screenshot != null) capturedScreens++
                     val saved = if (screenshot != null) xCollect(query) else 0
                     if (screenshot != null) {
                         val linkedRegions = capture?.imageAnchors?.takeIf { it.isNotEmpty() }
@@ -555,16 +564,21 @@ class ChromeAssistService : AccessibilityService() {
                         "unknown",
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"
+                    if (!xResearchActive || token != xResearchToken) break@queries
+                    if (xResultDestination(query) != XSearchEvidence.Destination.RESULTS) {
+                        incomplete = true
+                        log.record("research_stopped", "result_surface_changed_after_collection; page=$page")
+                        break@queries
+                    }
                     if (page < 5) {
-                        if (!xResearchActive || token != xResearchToken ||
-                            xResultDestination(query) != XSearchEvidence.Destination.RESULTS) break
+                        previousScreen = before
                         val scrolled = scrollXResults()
                         log?.record("scroll", "page=" + page + "; success=" + scrolled)
                         if (!scrolled) {
                             incomplete = true
                             log.record("research_stopped", "scroll_unavailable; page=" + page)
                             message?.text = "スクロールできず停止（画面 " + page + "/5）。ログ: " + log.location()
-                            break
+                            break@queries
                         }
                         delay(1600)
                     }
