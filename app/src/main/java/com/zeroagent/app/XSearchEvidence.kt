@@ -75,11 +75,19 @@ internal object XSearchEvidence {
         }
     }
 
+    fun isSearchFieldId(resourceId: String) =
+        resourceId.startsWith(prefix) && resourceId.removePrefix(prefix) in fieldIds
+
+    fun isSubmissionControl(node: Node) = id(node) in submitIds
+
     fun isResultMarker(node: Node): Boolean = node.visible && !node.editable && id(node) in resultIds
 
     fun destination(nodes: List<Node>, query: String): Destination {
-        if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
-            return Destination.UNCONFIRMED
+        if (query.isBlank() || isBlocked(nodes)) return Destination.UNCONFIRMED
+        val fields = nodes.filter { it.editable || isSearchFieldId(it.resourceId) }
+        if (fields.size > 1 || fields.any {
+                !it.visible || !it.editable || it.focused || it.password || !isSearchFieldId(it.resourceId)
+            }) return Destination.UNCONFIRMED
         val markers = nodes.filter(::isResultMarker).flatMap(::labels)
         val matches = markers.mapNotNull { label ->
             found.firstNotNullOfOrNull { it.matchEntire(label.trim())?.groupValues?.get(1) }
