@@ -74,3 +74,39 @@ PR表は GitHub の番号・状態・題名・head_sha を refs/pull/N/head と�
 3. Xは #111/#117→#118、#121→#122→#133 と #191 の包含先 #192 だけを比較対象とし、#245–247との見出し・停止回帰を先に固定。次に #201 対 #114、#156 対 #107/#149、#195 対 #182 の順。SeaArtは #112/#116/#119→#120→#158/#159→#163/#164 と #123 を比較し #164 を優先、#236 は #218/#224 と再比較。#268の帰属、#270の別欄は解消まで接続不可。矢印は比較順で、包含元を重ねてマージしない。その他の単独修正は担当入口別に最新mainで再審査。
 4. 新系は #276/#278 の共有永続化→#272/#280 の停止競合→#273/#274 の未確定照合→#281 の専用経路→#277 の学習制約→#282 の予算精算を各々偽物だけで検証。各段を独立PRにし失敗時は当該差分だけ撤回。将来の接続は既定OFF、異常時は観測を切断。未確定記録と予約を保持し、旧系にも再送させない。移行前に旧版で安全に読めることを検証できなければ書込を凍結。
 5. 製品接続には所有者が対象操作・固定SHA・データ範囲・停止条件・撤回方法を明示承認し、上記正常/異常、無副作用、競合、再起動、監査欠落、該当反例、既存回帰、対象HEADの必要CIが全て合格すること。実機・実サービス・認証・通信・費用・署名公開・CI変更は個別許可。mainは android.yml:55–83 の署名・rolling release影響を確認し別途マージ承認。今回通常smokeなし。
+
+## 訂正　手動CIを含めたHEAD別照合
+
+**手動CI集計（#107〜#282 の各最新HEAD）**　workflow_dispatch は54回、成功54・失敗0・取消0。手動実行0件は122 HEAD。#212、#214〜#226、#243〜#282 で各1回の Android Build が成功し、独立11契約 #272〜#282 も全件成功。
+
+**訂正**　前回の「最新HEADのCI実行記録なし」は pull_request と push に限定した記録です。手動CIを見落としていました。手動54件すべてでオフラインJVM試験・debug APK作成・アップロード成功、署名関連と公開はスキップ。#283 自体は別集計でCI未実行です。
+
+[手動CIと3イベントの照合表](https://github.com/naoki51931/zero-agent/blob/codex/integration-audit-e7eb819/MANUAL_CI_AUDIT.csv) に各HEADとrun IDを記録。96分類は完成数ではありません。
+
+初版 23f5dd4204d6acfbcc11389da2a1b1aa5446d319 の PR_AUDIT.csv「PR Actions run=結果」は pull_request 専用で全行を維持した。今回 [MANUAL_CI_AUDIT.csv](MANUAL_CI_AUDIT.csv) の176行を追加し、refs/pull/N/head と初版HEADの40桁一致を確認。GitHub Actions の runs を head_sha と event の組ごとに検索し、別SHAの実行を除外。件数は一意のrun ID単位で、同一run内の再試行回数は未確認。0件は当該条件での返却なしを示す。#283初版は3イベントとも0件で下表の対象外。
+
+|event|実行ありHEAD|0件HEAD|run数|成功|失敗|取消|スキップ|
+|---|---:|---:|---:|---:|---:|---:|---:|
+|workflow_dispatch|54|122|54|54|0|0|0|
+|pull_request|122|54|228|224|2|1|1|
+|push|0|176|0|0|0|0|0|
+
+pull_request の0件54 HEADすべてに手動成功があり、3イベント合計で実行記録のない対象HEADは0。初版記載の #145/#200 の失敗、#209 の取消、#211 のスキップはいずれも Android Emulator Smoke Test。手動Buildでこれらを上書きしない。
+
+手動runごとに jobs の build と steps の conclusion を照合。署名設定確認・鍵復元・署名版作成・署名検証・rolling release公開の5段階は全て skipped。JVMは Run offline JVM tests ステップの成功まで。個々の試験件数、実行時の通信遮断、成果物の内容・現在の取得可否は未確認。実機、製品接続、通常smokeの証拠には使わない。S04除外、製品完成加算0。X読取fixtureは別PR。
+
+### 独立契約の手動 Android Build
+
+|PR|契約|照合HEAD|run|結果|
+|---|---|---|---|---|
+|#272|PolicyGate|13e70ec662087755bdcf4ab7fc3cb9b714fdadf7|[51761387638](https://github.com/naoki51931/zero-agent/actions/runs/51761387638)|success|
+|#273|ResultVerifier|ad247832561a0dab6e0a2125c3a585c812f80359|[51772994898](https://github.com/naoki51931/zero-agent/actions/runs/51772994898)|success|
+|#274|RecoveryEngine|c3ade8ab30d309a22d50602c5dbce6f4d0aaf780|[51783819122](https://github.com/naoki51931/zero-agent/actions/runs/51783819122)|success|
+|#275|AgentCore|8a4c25c6065e96b096611be854258df0e26405b8|[51795153900](https://github.com/naoki51931/zero-agent/actions/runs/51795153900)|success|
+|#276|JobStore|9bda55235f61fb0e83094ed02219f21ae1e59598|[51805994591](https://github.com/naoki51931/zero-agent/actions/runs/51805994591)|success|
+|#277|SkillStore|163e4cc3632c954dcb34fc75efa1162460f28879|[51817247202](https://github.com/naoki51931/zero-agent/actions/runs/51817247202)|success|
+|#278|AuditLogger|047596bd6ad739f416367468efe95b9001bb2b57|[51824615837](https://github.com/naoki51931/zero-agent/actions/runs/51824615837)|success|
+|#279|ObservationProvider|33d61597815729f112b6c2d89232f33b70c44b42|[51835652352](https://github.com/naoki51931/zero-agent/actions/runs/51835652352)|success|
+|#280|ActionExecutor|225761d0b1f635ed7d3793dd54ad0e6515c424d9|[51846238888](https://github.com/naoki51931/zero-agent/actions/runs/51846238888)|success|
+|#281|SkillEngine|0dbb19d87f2264a31b4abe9c89786788f88a6202|[51856679746](https://github.com/naoki51931/zero-agent/actions/runs/51856679746)|success|
+|#282|ModelGateway|82c4de8c86e3980867cadfbbe12ab68342f2625f|[51863748540](https://github.com/naoki51931/zero-agent/actions/runs/51863748540)|success|

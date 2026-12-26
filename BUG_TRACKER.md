@@ -121,3 +121,6 @@
 
 ### 統合準備の監査（基準 e7eb819）
 [監査とX結果読取のJVM比較設計](INTEGRATION_AUDIT.md)・[96項目](ID_AUDIT.csv)・[PR差分](PR_AUDIT.csv)。証拠のみ。製品未接続、完成加算0、マージ承認待ち。
+
+### #283 手動CIの訂正
+[3イベント照合表](MANUAL_CI_AUDIT.csv)・[監査末尾の訂正](INTEGRATION_AUDIT.md)。独立11契約は各HEADの手動Android Buildに成功。初版の0件はイベント限定。96分類は完成数に含めず、製品接続なし。
