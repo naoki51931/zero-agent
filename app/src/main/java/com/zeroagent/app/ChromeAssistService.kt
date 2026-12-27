@@ -503,7 +503,12 @@ class ChromeAssistService : AccessibilityService() {
                                 XLocalImageAssociations.record(this@ChromeAssistService, screenshot, anchors)
                             }.getOrDefault(0) } ?: 0
                         log.record("local_image_regions", "page=$page; linked=$linkedRegions")
-                        val identified = xCollectVerified(query)
+                        val identified = try {
+                            xCollectVerified(query)
+                        } catch (_: PopularPostMemory.Unavailable) {
+                            if (token == xResearchToken) message?.text = "X調査未完了: 投稿記録の読み書きを保留しました"
+                            return@launch
+                        }
                         log.record("identified_records", "page=$page; added=${identified.added}; updated=${identified.updated}")
                         val candidateLabels = xEvidenceLabels(query)
                         val recorded = researchEvidenceStore.saveCaptured(query, screenshot, candidateLabels)

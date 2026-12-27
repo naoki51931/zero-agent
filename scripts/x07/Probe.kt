@@ -4,6 +4,7 @@ import android.view.accessibility.AccessibilityNodeInfo as Node
 import java.nio.file.Files
 
 fun main() {
+    storageProbe()
     val dir = Files.createTempDirectory("x07").toFile()
     try {
         val memory = PopularPostMemory(android.content.Context(dir))
