@@ -258,14 +258,21 @@ class ChromeAssistService : AccessibilityService() {
 
     private data class XCaptureEvidence(val uri: String, val imageAnchors: List<XImageAssociationGuard.Anchor>)
 
-    private fun xImageFrame(results: XAccessibilityCollector.Results): XImageAssociationGuard.Frame? {
-        val rotation = (getSystemService(WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: return null
-        return XImageAssociationGuard.Frame(results.surface.window, rotation, results.viewport, results.anchors)
+    private fun invalidateXResearch() {
+        xResearchActive = false
+        xResearchToken++
     }
+
+    private fun xRotation(): Int? =
+        (getSystemService(WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation?.takeIf { it in 0..3 }
+
+    private fun xImageFrame(results: XAccessibilityCollector.Results) =
+        XImageAssociationGuard.Frame(results.surface.window, results.page.rotation, results.viewport, results.anchors)
 
     /** Screenshot evidence is a page capture, not proof of a particular post. */
     private suspend fun captureResearchEvidence(
-        query: String, token: Int, before: XAccessibilityCollector.Results, onSurfaceLost: () -> Unit
+        query: String, token: Int, before: XAccessibilityCollector.Results,
+        mediaOnly: Boolean, onSurfaceLost: () -> Unit
     ): XCaptureEvidence? {
         if (Build.VERSION.SDK_INT < 30) return null
         val beforeFrame = xImageFrame(before)
@@ -309,7 +316,8 @@ class ChromeAssistService : AccessibilityService() {
                                         }, null, null)
                                         if (continuation.isActive) {
                                             val after = xScrollPage(query, before.surface)
-                                            if (after == null || after.page.posts != before.page.posts) onSurfaceLost()
+                                            if (after == null || !before.page.matchesCapture(after.page, mediaOnly))
+                                                onSurfaceLost()
                                             val anchors = XImageAssociationGuard.associate(
                                                 beforeFrame, after?.let(::xImageFrame),
                                                 bitmap.width, bitmap.height
@@ -348,8 +356,13 @@ class ChromeAssistService : AccessibilityService() {
     private fun xLabel(node: XSearchEvidence.Node) = (node.text + " " + node.description).trim()
 
     private fun xScrollPage(query: String, surface: XResultTree.Surface): XAccessibilityCollector.Results? {
+        val rotation = xRotation() ?: return null
         val root = rootInActiveWindow ?: return null
-        return try { XAccessibilityCollector.scrollPage(root, query, surface) } finally { root.recycle() }
+        val results = try {
+            XAccessibilityCollector.scrollPage(root, query, surface)
+        } finally { root.recycle() }
+        if (results == null || xRotation() != rotation) return null
+        return results.copy(page = results.page.copy(rotation = rotation))
     }
 
     private fun scrollXResults(query: String, surface: XResultTree.Surface): Boolean {
@@ -478,12 +491,13 @@ class ChromeAssistService : AccessibilityService() {
                         log.record("research_stopped", "result_surface_changed; page=$page")
                         break@queries
                     }
+                    val mediaOnly = expected != null && !progress.hasNewPost(current.page)
                     progress.remember(current.page)
                     val relevant = xEvidenceLabels(query, current.labels).isNotEmpty()
                     // A text-only gate misses image posts and cards with split accessibility labels.
                     var surfaceLost = false
                     val capture = withTimeoutOrNull(12000L) {
-                        captureResearchEvidence(query, token, current) { surfaceLost = true }
+                        captureResearchEvidence(query, token, current, mediaOnly) { surfaceLost = true }
                     }
                     val screenshot = capture?.uri
                     log?.record("screen_capture", "page=" + page + "; text_candidate=" + relevant + "; saved=" + (screenshot != null))
@@ -493,7 +507,7 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     val after = if (!surfaceLost && xResearchActive && token == xResearchToken)
                         xScrollPage(query, surface) else null
-                    if (after == null || after.page.posts != current.page.posts) {
+                    if (after == null || !current.page.matchesCapture(after.page, mediaOnly)) {
                         // Drop only the screenshot created by this interrupted collection.
                         if (screenshot != null) runCatching { contentResolver.delete(android.net.Uri.parse(screenshot), null, null) }
                         incomplete = true
@@ -569,13 +583,14 @@ class ChromeAssistService : AccessibilityService() {
                     }
                     if (page < 5) {
                         val origin = xScrollPage(query, surface)?.page
-                        if (origin == null || origin.posts != current.page.posts) {
+                        if (origin == null || !origin.sameCards(current.page)) {
                             incomplete = true
                             log.record("research_stopped", "result_changed_before_scroll; page=$page")
                             break@queries
                         }
                         progress.remember(origin)
                         val scrolled = scrollXResults(query, surface)
+                        val acceptedAt = android.os.SystemClock.elapsedRealtime()
                         log?.record("scroll", "page=" + page + "; success=" + scrolled)
                         if (!scrolled) {
                             incomplete = true
@@ -587,7 +602,9 @@ class ChromeAssistService : AccessibilityService() {
                             origin,
                             active = { xResearchActive && token == xResearchToken },
                             pause = { delay(it) },
-                            read = { xScrollPage(query, surface)?.page }
+                            read = { xScrollPage(query, surface)?.page },
+                            now = android.os.SystemClock::elapsedRealtime,
+                            start = acceptedAt
                         )
                         if (expected == null) {
                             incomplete = true
@@ -623,6 +640,7 @@ class ChromeAssistService : AccessibilityService() {
     private val protectedWords = Regex("login|sign.in|password|checkout|purchase|payment|delete|send|publish|submit|consent|captcha|ログイン|認証|購入|支払|削除|送信|投稿|同意|パスワード", RegexOption.IGNORE_CASE)
 
     override fun onServiceConnected() {
+        invalidateXResearch()
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         wm = manager
         val layout = LinearLayout(this).apply {
@@ -736,7 +754,7 @@ class ChromeAssistService : AccessibilityService() {
         }
         val stop = Button(this).apply { text = "停止"; setOnClickListener {
             autoRunning = false; runToken++; stepsRemaining = 0; recentActions.clear()
-            xResearchActive = false; xResearchToken++
+            invalidateXResearch()
             runCatching { activeXLog?.record("research_stopped", "stopped_by_user") }
             proposedIndex = null; proposedAction = null; approve?.isEnabled = false
             message?.text = "停止しました。診断ログ: " + (activeXLog?.location() ?: "未作成")
@@ -1349,8 +1367,9 @@ class ChromeAssistService : AccessibilityService() {
         return false
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() { invalidateXResearch() }
     override fun onDestroy() {
+        invalidateXResearch()
         autoRunning = false
         runToken++
         panel?.let { wm?.removeView(it) }

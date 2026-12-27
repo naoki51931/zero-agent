@@ -111,7 +111,9 @@ object XAccessibilityCollector {
         }
         val candidates = tree.shape.indices.mapNotNull { labels[it] }
             .filter { it.text.isNotEmpty() || it.description.isNotEmpty() }.take(180)
-        Results(snapshot.surface, XScrollProgress.Page(posts, media.toSet()), candidates, records, anchors, viewport)
+        val identities = records.associate { it.status.id to (it.status.url to it.content) }
+        Results(snapshot.surface, XScrollProgress.Page(posts, media.toSet(), identities),
+            candidates, records, anchors, viewport)
     }
 
     // Revalidate the query and field on the very root used for the action.
