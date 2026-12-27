@@ -129,30 +129,43 @@ class ChromeAssistService : AccessibilityService() {
         val root = rootInActiveWindow ?: return emptyList()
         if (root.packageName?.toString() != "com.twitter.android") { root.recycle(); return emptyList() }
         val found = mutableListOf<AccessibilityNodeInfo>()
+        val window = root.windowId
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 20 || found.size >= 180 || !node.isVisibleToUser) return
-            if ((includePasswordMarkers && node.isPassword && node.isVisibleToUser) ||
-                (!node.isPassword && (node.isClickable || node.isEditable || node.text != null || node.contentDescription != null)))
+            if (depth > 20 || found.size >= 180 || !node.isVisibleToUser ||
+                node.packageName?.toString() != "com.twitter.android" || node.windowId != window) return
+            if (XAccessibilityCollector.credential(node) || node.isEditable) {
+                if (includePasswordMarkers || (node.isEditable && !node.isPassword))
+                    found.add(AccessibilityNodeInfo.obtain(node))
+                return
+            }
+            if (node.isClickable || node.text != null || node.contentDescription != null)
                 found.add(AccessibilityNodeInfo.obtain(node))
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
-                visit(child, depth + 1)
-                child.recycle()
+                try { visit(child, depth + 1) } finally { child.recycle() }
             }
         }
-        visit(root, 0)
-        root.recycle()
+        try { visit(root, 0) } catch (e: Exception) {
+            found.forEach { it.recycle() }
+            throw e
+        } finally { root.recycle() }
         return found
     }
 
     private fun xLabel(n: AccessibilityNodeInfo) =
         listOfNotNull(n.text?.toString(), n.contentDescription?.toString()).joinToString(" ").trim()
 
-    private inline fun <T> withXSearchNodes(read: (List<AccessibilityNodeInfo>, List<XSearchEvidence.Node>) -> T): T {
+    private inline fun <T> withXSearchNodes(
+        resultsOnly: Boolean = false,
+        read: (List<AccessibilityNodeInfo>, List<XSearchEvidence.Node>) -> T
+    ): T {
         val items = xNodes(includePasswordMarkers = true)
         return try {
             read(items, items.map { node ->
-                if (node.isPassword) XSearchEvidence.Node(password = true)
+                if (XAccessibilityCollector.credential(node)) XSearchEvidence.Node(password = true)
+                else if (node.isEditable && resultsOnly) XSearchEvidence.Node(
+                    resourceId = node.viewIdResourceName.orEmpty(), editable = true, focused = node.isFocused
+                )
                 else XSearchEvidence.Node(
                     resourceId = node.viewIdResourceName.orEmpty(),
                     hint = node.hintText?.toString().orEmpty(),
@@ -166,13 +179,13 @@ class ChromeAssistService : AccessibilityService() {
     }
 
     private fun xResultDestination(query: String): XSearchEvidence.Destination =
-        withXSearchNodes { _, nodes -> XSearchEvidence.destination(nodes, query) }
+        withXSearchNodes(resultsOnly = true) { _, nodes -> XSearchEvidence.destination(nodes, query) }
 
     private fun xSearchObservation(query: String): XResultRecovery.Signal {
         val window = rootInActiveWindow ?: return XResultRecovery.Signal.PENDING
         val owned = try { window.packageName?.toString() == "com.twitter.android" } finally { window.recycle() }
         if (!owned) return XResultRecovery.Signal.WRONG_WINDOW
-        return withXSearchNodes { _, nodes ->
+        return withXSearchNodes(resultsOnly = true) { _, nodes ->
             if (XSearchEvidence.isBlocked(nodes)) XResultRecovery.Signal.BLOCKED
             else when (XSearchEvidence.destination(nodes, query)) {
                 XSearchEvidence.Destination.RESULTS -> XResultRecovery.Signal.RESULTS
@@ -245,7 +258,7 @@ class ChromeAssistService : AccessibilityService() {
 
     private fun xCollect(term: String): Int {
         val items = xNodes()
-        return try { xResearchMemory.collect(term, items.map { xLabel(it) }.distinct()) }
+        return try { xResearchMemory.collect(term, items.filterNot { it.isEditable }.map { xLabel(it) }.distinct()) }
         finally { items.forEach { it.recycle() } }
     }
 
@@ -476,7 +489,6 @@ class ChromeAssistService : AccessibilityService() {
                         log.record("research_stopped", "result_surface_changed; page=$page")
                         break
                     }
-                    val before = screenFingerprint().orEmpty()
                     val relevant = hasRelevantResult(query)
                     // A text-only gate misses image posts and cards with split accessibility labels.
                     val batch = xCaptures.begin(coroutineContext.job, xImageFrame(query)) {
@@ -549,7 +561,7 @@ class ChromeAssistService : AccessibilityService() {
                         log.record("research_stopped", "association_unconfirmed; page=$page")
                         break@queries
                     }
-                    memory.record("x.com", query, "read-results", "", before.take(80),
+                    memory.record("x.com", query, "read-results", "", "",
                         "unknown",
                         if (saved > 0) "いいね数を含む候補を保存" else "候補を抽出できず")
                     message?.text = "X調査 $page/5：関連テキスト ${if (relevant) "あり" else "なし"}、スクショ ${if (screenshot != null) "保存" else "未保存"}、候補 $saved 件"

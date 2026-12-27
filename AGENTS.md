@@ -63,3 +63,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - X11 #289 の追加比較は scripts/x11/Review.kt。前後の所属比較用ダイジェストは associate 内で破棄し、本文・ダイジェストを記録しない。単一観測内の矛盾排除と、観測間のいいね変動の許容を分ける。未確認の競合もフレーム合計 32 件に含める。
 
 - G2 #289 では撮影前・コールバック・画像公開後・関連付け直前の比較を同じ Job と要求に閉じる。記録不能時に同じ batch を再使用しない。XCaptureGateTest は通常 JVM、scripts/x11/delay の実 caller 切出し比較は CI 外。通知による無効化は真の root 世代を保証しない。
+
+- G2 #289 の子カード所有権は scripts/x11/ownership で実 collector と撮影 caller を比較する。所有者不明の媒体も重複・重なり・上限・前後比較に残す。結果観測では入力内容を読まず、入力フォーカス中は結果を確定しない。Android の resource 名と Web の article 構造を混同しない。

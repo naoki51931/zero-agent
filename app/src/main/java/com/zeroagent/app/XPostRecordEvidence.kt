@@ -47,9 +47,20 @@ internal object XPostRecordEvidence {
         }.getOrNull()
     }
 
+    private const val prefix = "com.twitter.android:id/"
+    fun isPostCard(resource: String) =
+        resource.startsWith(prefix) && resource.removePrefix(prefix) in cardIds
+
+    // A structural wrapper supplies no identity. Unknown containers end the scope.
+    fun transparentLayout(resource: String, type: String, clickable: Boolean, body: String, description: String) =
+        resource == prefix + "layout" && !clickable && body.isBlank() && description.isBlank() &&
+            (type == "View" || type == "android.view.View" || type == "android.widget.FrameLayout")
+
+    fun mediaLeaf(resource: String, type: String, children: Int) =
+        resource.isEmpty() && children == 0 && (type == "ImageView" || type == "android.widget.ImageView")
+
     fun fromCard(resourceId: String, body: String, description: String): Record? {
-        val prefix = "com.twitter.android:id/"
-        if (!resourceId.startsWith(prefix) || resourceId.removePrefix(prefix) !in cardIds) return null
+        if (!isPostCard(resourceId)) return null
         val content = body.trim()
         if (content.isBlank() || content.length > 2_000 || sensitive.containsMatchIn(content) ||
             status(content) != null || parseCount(content) != null || description.length > 6_000) return null

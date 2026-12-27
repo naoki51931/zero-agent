@@ -1,0 +1,47 @@
+package com.zeroagent.app
+import android.content.Context
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.*
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
+
+class WindowManager {
+    var rotation=0
+    val defaultDisplay get()=this
+}
+
+internal class ChromeAssistService(val mode:String, val rootInActiveWindow:AccessibilityNodeInfo) : Context() {
+    val manager=WindowManager()
+    val WINDOW_SERVICE=1
+    fun getSystemService(id:Int):Any=manager
+    fun isSupportedScreen(pkg:String?)=pkg=="com.twitter.android"
+    val contentResolver=Resolver(mode)
+    val mainExecutor=1
+    val xVerifiedMemory=PopularPostMemory()
+    var updated=0
+    val xResearchMemory=this
+    var xResearchToken=1
+    var xResearchActive=true
+    val log=this
+    fun record(event:String, value:String) {}
+    var captures=0
+    var extra=0
+    fun collect(term:String,labels:List<String>):Int {
+        if(mode=="lateChild") rootInActiveWindow.children[1]!!.children[0]!!.viewIdResourceName=prefix+"tweet"
+        if(mode=="heading") rootInActiveWindow.children[0]!!.body="Search results for other"
+        if(mode=="likes") rootInActiveWindow.children[1]!!.label="https://x.com/a/status/12345\n3 likes"
+        return 0
+    }
+    fun takeScreenshot(display:Int, executor:Int, cb:AccessibilityService.TakeScreenshotCallback) {
+        captures++
+        if(mode=="stop") xResearchActive=false
+        if(mode=="rotation") manager.rotation++
+        if(mode=="slow") Thread.sleep(100)
+        if(mode=="aba") {
+            val header=rootInActiveWindow.children[0]!!
+            header.body="Search results for other"
+            header.body="Search results for test"
+        }
+        cb.onSuccess(AccessibilityService.ScreenshotResult(if(mode=="pixels") 2 else 1))
+    }

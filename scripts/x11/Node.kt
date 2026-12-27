@@ -8,6 +8,7 @@ class AccessibilityNodeInfo(
     var packageName:String?="com.twitter.android"
     var windowId=1
     var isVisibleToUser=true
+    var isClickable=false
     var isEditable=false
     var isPassword=false
     var released=0
