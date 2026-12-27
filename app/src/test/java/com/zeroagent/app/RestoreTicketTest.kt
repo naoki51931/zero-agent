@@ -122,4 +122,41 @@ class RestoreTicketTest {
             assertFalse(gate.unknown)
         }
     }
+
+    @Test fun copyAndRestoreHoldsAreIndependentAcrossReopen() {
+        val dir = temp.newFolder().toPath()
+        openTicket(dir).use { owner ->
+            owner.copyFinalization().begin()
+            assertTrue(owner.commit { true })
+        }
+        openTicket(dir).use { owner ->
+            assertTrue(owner.clearAtStartup())
+            assertFalse(owner.copyFinalization().clearAtStartup())
+            assertThrows(IOException::class.java) { owner.copyFinalization().begin() }
+        }
+    }
+
+    @Test fun staleCopyCompletionCannotReleaseTheNextImage() {
+        openTicket(temp.newFolder().toPath()).use { owner ->
+            val copies = owner.copyFinalization()
+            val first = copies.begin()
+            first()
+            val second = copies.begin()
+            assertThrows(IllegalStateException::class.java) { first() }
+            assertFalse(copies.clearAtStartup())
+            second()
+            repeat(6) { copies.begin().invoke() }
+            assertTrue(copies.clearAtStartup())
+        }
+    }
+
+    @Test fun interruptedCopyDoesNotReleaseRestoreOrPermitASecondCopy() {
+        openTicket(temp.newFolder().toPath()).use { owner ->
+            val copies = owner.copyFinalization()
+            assertFalse(owner.commit { false })
+            assertFalse(copies.commit { false })
+            assertFalse(copies.clearAtStartup())
+            assertFalse(owner.clearAtStartup())
+        }
+    }
 }

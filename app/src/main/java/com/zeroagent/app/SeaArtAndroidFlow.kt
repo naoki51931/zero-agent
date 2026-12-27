@@ -13,11 +13,6 @@ import android.view.accessibility.AccessibilityNodeInfo
  */
 class SeaArtAndroidFlow(private val service: AccessibilityService) {
     private val settings get() = LocalSettings(service)
-    private val irreversibleStep get() = SeaArtIrreversibleStep(
-        readState = { settings.get("seaartPendingState") },
-        persist = { writes -> settings.putAllDurably(*writes) },
-        accept = { settings.put("seaartPendingState", it) }
-    )
     private fun label(node: AccessibilityNodeInfo): String =
         listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).joinToString(" ").trim()
 
@@ -29,8 +24,11 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
     }
 
     suspend fun advance() {
+        val revision = settings.actionRevision()
+        if (settings.copyPending()) return
         var state = settings.get("seaartPendingState")
         if (state.isBlank()) return
+        val irreversibleStep = settings.seaArtStep(revision, state)
         val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
         if (since <= 0 || System.currentTimeMillis() - since > 15 * 60_000L) {
             if (state in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
@@ -710,7 +708,6 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             "seaartRequestedAssetIds" to "",
                             "seaartSelectedAssetId" to "",
                             "seaartExpectedDownloadName" to "",
-                            "seaartImportReservation" to "",
                             "seaartPendingSince" to System.currentTimeMillis().toString()
                     ) { if (pairedBounds != null) {
                         val path = Path().apply { moveTo(submitBounds.centerX().toFloat(), submitBounds.centerY().toFloat()) }
@@ -775,8 +772,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                                 setOf("awaiting_download_detail", "awaiting_image_download_menu"),
                                 "download_intent_unknown", "download_requested",
                                 "seaartRequestedAssetIds" to requested.joinToString(","),
-                                "seaartDownloadIntentAt" to System.currentTimeMillis().toString(),
-                                "seaartImportReservation" to ""
+                                "seaartDownloadIntentAt" to System.currentTimeMillis().toString()
                         ) { clickOnce(download) } ?: return
                         if (accepted) trace("download action accepted; waiting for matching saved file")
                         else settings.put("seaartLastError", "ダウンロード操作の結果が不明です。自動再試行は行いません")

@@ -76,4 +76,21 @@ class SeaArtGenerationJourneyTest {
         val result = evidence.evaluate(setOf(old.id), "creation", current, true, false, false, false, emptySet())
         assertNull(evidence.uniqueDownloadCandidate(result, current))
     }
+
+    @Test fun neitherIntentCanEraseAnImportReservation() {
+        for (state in listOf("awaiting_generate", "awaiting_download_detail")) {
+            val step = SeaArtIrreversibleStep({ state }, { fail(); false }, { fail() })
+            assertNull(step.run(setOf(state), "intent_unknown", "accepted",
+                "seaartImportReservation" to "") { fail(); true })
+        }
+    }
+
+    @Test fun changedStateAfterCommitPreventsDispatch() {
+        var state = "awaiting_generate"
+        val step = SeaArtIrreversibleStep({ state }, { state = "stopped"; true }, { fail() })
+        assertNull(step.run(setOf(state), "generation_submission_unknown", "awaiting_download") {
+            fail()
+            true
+        })
+    }
 }

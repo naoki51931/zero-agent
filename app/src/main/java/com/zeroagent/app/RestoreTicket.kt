@@ -36,6 +36,10 @@ internal class RestoreTicket private constructor(
         }
     }
 
+    // Same process owner, independent pending file. A failed copy finalization
+    // must block SeaArt even if commit already changed the in-memory preferences.
+    fun copyFinalization() = RestoreTicket(owner, pending.resolveSibling("seaart-copy-pending-v1"), syncDirectory)
+
     // No parsing or repair on startup. Even a zero-length or malformed ticket blocks.
     fun clearAtStartup(): Boolean = owner.isValid && Files.notExists(pending, NOFOLLOW_LINKS)
 
@@ -82,6 +86,14 @@ internal class RestoreTicket private constructor(
     }
 
     fun commit(writeSettings: () -> Boolean): Boolean {
+        val release = begin()
+        if (!writeSettings()) return false
+        release()
+        return true
+    }
+
+    // The release capability exists only in the process that created the ticket.
+    fun begin(): () -> Unit {
         check(owner.isValid)
         val token = UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)
         // The final name itself is the reservation. No replace, rename or cleanup on failure.
@@ -93,11 +105,11 @@ internal class RestoreTicket private constructor(
         }
         syncDirectory()
         verify(token)
-        if (!writeSettings()) return false
-        verify(token)
-        // Last fallible step. An unpersisted unlink can leave a conservative hold on reboot.
-        Files.delete(pending)
-        return true
+        return {
+            verify(token)
+            // An unpersisted unlink can leave a conservative hold on reboot.
+            Files.delete(pending)
+        }
     }
 
     override fun close() = owner.channel().close()
