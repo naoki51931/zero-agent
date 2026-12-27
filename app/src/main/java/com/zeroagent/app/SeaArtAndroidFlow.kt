@@ -727,19 +727,24 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         return
                     }
                     if (!onCreatePage) return
-                    if (generationBusy) settings.put("seaartGenerationSawBusy", "yes")
                     val observed = observedResultGrid()
-                    val result = SeaArtGenerationEvidence.evaluate(
+                    val result = SeaArtGenerationEvidence.evaluateRound(
                         before = assetIds("seaartGenerationBaseline"), expectedScope = expectedScope,
                         current = observed?.first, sawBusy = settings.get("seaartGenerationSawBusy") == "yes",
                         busy = generationBusy, failed = generationFailed, expired = false,
                         alreadyRequested = assetIds("seaartRequestedAssetIds")
                     )
+                    if (result.status == SeaArtGenerationEvidence.Status.UNKNOWN) {
+                        settings.put("seaartLastError", "生成中表示より先に、または同時に新規画像を検出したため結果不明です。自動再送は行いません")
+                        next("generation_result_unknown")
+                        return
+                    }
                     if (result.status == SeaArtGenerationEvidence.Status.FAILED) {
                         settings.put("seaartLastError", "画像生成の失敗表示を検出しました。自動再送は行いません")
                         next("generation_failed")
                         return
                     }
+                    if (generationBusy) settings.put("seaartGenerationSawBusy", "yes")
                     val asset = SeaArtGenerationEvidence.uniqueDownloadCandidate(result, observed?.first) ?: return
                     val thumbnail = observed?.second?.firstOrNull { it.second?.id == asset.id }?.first ?: return
                     if (!settings.putAllDurably(

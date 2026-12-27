@@ -57,3 +57,13 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - 日次報告は日本時間21時を目標とし、修正ID、PR、CI、実機結果、残課題、次の作業を報告。実装済み、CI合格、実機検証済みを別集計する。96項目の対応と新エンジン完全移行・必要試験の完了まで継続する。
 
 - D10 設定保存の出力順は SettingsEnvelopeWriterTest で検証する。既存バイト保持の確認範囲は架空の保存先を開く前の準備失敗まで。
+
+- S06 は SeaArtRoundTest と、リポジトリ直下から Kotlin/JVM 2.0.21 で実行する `bash scripts/s06/run.sh` で確認する。後者は Android 代替クラスとメモリ設定で SeaArtAndroidFlow.advance を呼ぶ。取込後の一覧復帰は模擬であり、保存・永続化・実機の証明には使わない。
+
+### G5 帰属反例を残す（S03/S06/T03/T09）
+リポジトリ直下で基準コミット e7eb819b572b4f5e1f90a8a352cd909d0e6c0e1c と Kotlin/JVM 2.0.21 配布版（同梱 coroutines）、ローカル org.json:json:20240303 を用意し、`JSON_JAR=/path/to/json-20240303.jar bash scripts/g5/run.sh`。通信なし。main と作業ツリーの実関数を別々にコンパイル。共通の CharacterDraftStore は通信企画部分を除外。Android・設定・SAF は代替、下書きは一時ファイル。JVM 21、target 17。Android Build の対象外。
+生成クリック前の unknown と DL 前の unknown、各保存の二つのコピー、終端後3回の再観測を検査。受付は UI の true。DL はクリック試行数。帰属ラベルは試験側だけが持ち、異なる真相で同じ入力を与える。誤保存も含む現状の再現が合格条件。正規の受付票と媒体対応を検証できた時点で期待値を更新する。実際の終了・復元、暗号化設定の書込失敗、実サービスの識別子仕様は未検証。
+
+### G5 受付票と本人確認の独立試験
+`gradle :app:testDebugUnitTest --tests 'com.zeroagent.app.g5.*'`。app/src/test 内の ServiceEvidenceTest（自動11件）と ManualEvidenceTest（手動6件）を別集計する。既存の scripts/g5 と #260 の正常30セットは別母集団。試験の文字列は架空のバイト列・識別子で、実サービスの形式や取得経路を意味しない。自動の提供元不在と虚偽証明反例を区別し、本人選択をサービス側の受付証明に変換しない。
+同一メモリ記録を別インスタンスから読む再開、共有モニター内の予約、架空の保存先再読込まで。実プロセス復旧・複数端末・実ファイルの同一性は未検証。停止と未確定予約を分離し、unknown は課金再送・再DL・自動再コピーなし。本人確認の失敗から別要求を起動しない。

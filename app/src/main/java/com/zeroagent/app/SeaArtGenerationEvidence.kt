@@ -44,6 +44,24 @@ internal object SeaArtGenerationEvidence {
         return grid.assets.filterNotNull().map { it.id }.toSet()
     }
 
+    /** Check observation order before latching the first busy frame. */
+    fun evaluateRound(
+        before: Set<String>, expectedScope: String, current: Grid?,
+        sawBusy: Boolean, busy: Boolean, failed: Boolean, expired: Boolean,
+        alreadyRequested: Set<String>
+    ): Outcome {
+        val result = evaluate(before, expectedScope, current, sawBusy, busy, failed, expired, alreadyRequested)
+        if (failed || expired || current == null || current.scope != expectedScope) return result
+        val fresh = current.assets.filterNotNull().filter { it.id !in before }
+        if (!sawBusy && fresh.isNotEmpty()) return Outcome(Status.UNKNOWN)
+        if (result.status != Status.NEW_RESULTS) return result
+
+        // Count the entire round, including images already requested on previous visits.
+        val ids = fresh.map { it.id }.toSet()
+        if (fresh.size != 4 || ids.size != 4 || !ids.containsAll(alreadyRequested)) return Outcome(Status.WAIT)
+        return result
+    }
+
     fun evaluate(
         before: Set<String>, expectedScope: String, current: Grid?,
         sawBusy: Boolean, busy: Boolean, failed: Boolean, expired: Boolean,
