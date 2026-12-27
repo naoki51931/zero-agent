@@ -12,7 +12,7 @@ class LocalSettings(context: Context) {
         val ticket = try {
             val directory = context.noBackupFilesDir
             RestoreTicket.open(directory.toPath()) {
-                val fd = Os.open(directory.path, OsConstants.O_DIRECTORY or OsConstants.O_RDONLY, 0)
+                val fd = Os.open(directory.path, OsConstants.O_RDONLY, 0)
                 try { Os.fsync(fd) } finally { Os.close(fd) }
             }
         } catch (_: Exception) { null }
