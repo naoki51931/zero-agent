@@ -1,0 +1,112 @@
+// The truth about provider routing is deliberately outside the service's observations.
+// These are counterexamples, not claims about an Android provider's behavior.
+private class World(val f: Fixture) {
+    val other = AccessibilityNodeInfo(f.field.text, f.field.viewIdResourceName)
+    var locked = false
+    var authorised = true
+    var ageMs = 0L
+    var generation = 1
+    var notifications = 0
+
+    fun reuse(stale: Boolean = false) {
+        generation++
+        other.source = f.field.source
+        other.uniqueId = f.field.uniqueId
+        if (!stale) f.root.children[0] = other
+        f.field.destination = { other }
+    }
+
+    fun aba(notify: Boolean) {
+        f.url.text = "https://example.invalid/b"
+        if (notify) { notifications++; f.windowNotice() }
+        f.url.text = "https://example.invalid/a"
+        if (notify) { notifications++; f.windowNotice() }
+        reuse()
+    }
+
+    // Compare everything the fake tree exposes, excluding action routing and oracle state.
+    fun visible(n: AccessibilityNodeInfo): List<Any?> = listOf(
+        n.packageName, n.windowId, n.viewIdResourceName, n.source === f.field.source,
+        n.uniqueId, n.text, n.contentDescription, n.hintText, n.isVisibleToUser,
+        n.isEnabled, n.isEditable, n.isPassword, n.isClickable, n.children.map { visible(it) }
+    )
+}
+
+private class AccessibilityEvent(val packageName: String) {
+    val eventType = TYPE_WINDOW_STATE_CHANGED
+    companion object { const val TYPE_WINDOW_STATE_CHANGED = 32 }
+}
+
+fun main() {
+    for (direct in listOf(false, true)) {
+        println("42 fixed, handoff=$direct")
+        compatibility(false, direct)
+        for (auto in listOf(false, true)) {
+            fun probe(name: String, expected: String, prepare: World.() -> Unit = {},
+                      change: World.() -> Unit = {}): List<Any?> {
+                val f = Fixture()
+                f.handoff = direct
+                val w = World(f)
+                w.prepare()
+                val before = w.visible(f.root)
+                f.run(auto) { w.change() }
+                val result = listOf(f.field.attempts, f.field.writes.size, w.other.writes.size,
+                    f.successes).joinToString("/")
+                println("g7 $direct $auto $name $result")
+                check(result == if (direct) "0/0/0/0" else expected)
+                if (direct) check(!f.isEnabled && !f.autoRunningForTest())
+                return listOf(before, w.visible(f.active))
+            }
+            val ok = "1/1/0/1"
+            val wrong = "1/0/1/1"
+            val hold = "0/0/0/0"
+            // The benign and adversarial pairs share the same observable snapshots.
+            for (title in listOf(false, true)) {
+                fun pair(bad: Boolean) = probe("pair-$title-$bad", if (bad) wrong else ok, {
+                    f.field.uniqueId = "fixture-uid"
+                    if (title) f.root.children += AccessibilityNodeInfo("Page A")
+                    f.duringModel = {
+                        if (title) f.root.children.last().text = "Page B"
+                        if (bad) reuse() else {
+                            other.source = f.field.source
+                            other.uniqueId = f.field.uniqueId
+                            f.root.children[0] = other
+                        }
+                    }
+                })
+                check(pair(false) == pair(true))
+            }
+            probe("uid-changed", wrong, { f.field.uniqueId = "a" }) { reuse(); other.uniqueId = "b" }
+            probe("ABA-silent", wrong) { aba(false) }
+            probe("ABA-notice-only", wrong) { aba(true) }
+            probe("ABA-owner-invalidated", hold) { aba(true); f.stop() }
+            probe("stale-root", wrong) { reuse(stale = true) }
+            probe("root-replaced", hold) { f.active = AccessibilityNodeInfo() }
+            probe("missing-child", hold) { f.root.missingChild = 1 }
+            probe("unvisited-tail", hold) {
+                repeat(497) { f.root.children += AccessibilityNodeInfo() }
+                f.root.children += AccessibilityNodeInfo("Search", f.field.viewIdResourceName)
+            }
+            probe("clipped-visible", ok) { f.field.clipped = true }
+            probe("invisible", hold) { f.field.isVisibleToUser = false }
+            probe("lock-foreground", hold) { locked = true; f.root.packageName = "com.android.systemui" }
+            probe("lock-stale-tree", ok) { locked = true }
+            probe("auth-sibling", ok) { f.root.children += AccessibilityNodeInfo("ログイン") }
+            probe("auth-target", hold) { f.field.hintText = "認証" }
+            probe("permission-lost-stale", ok) { authorised = false }
+            probe("permission-action-denied", "1/0/0/0") { authorised = false; f.field.accepts = false }
+            probe("expired-60s", ok) { ageMs = 60_000 }
+            probe("refresh-failed", hold) { f.field.refreshOK = false }
+            probe("cancel-during-model", hold, { f.duringModel = { f.stop() } })
+            probe("stop-before-write", hold) { f.stop() }
+            probe("stop-after-write", "1/1/0/0", { f.duringResult = { f.stop() } })
+            probe("300", ok, { f.value = "a".repeat(300) })
+            probe("301", hold, { f.value = "a".repeat(301) })
+            probe("swap-at-dispatch", wrong) {
+                f.field.destination = { generation++; other }
+            }
+            probe("unrequested-value", ok, { f.value = "other-fiction" })
+            if (!auto) probe("not-approved", hold, { f.approveManually = false })
+        }
+    }
+}
