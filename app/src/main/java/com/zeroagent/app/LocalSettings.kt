@@ -9,6 +9,16 @@ import androidx.security.crypto.MasterKey
 /** Device-local settings. The OpenRouter key is encrypted with Android Keystore. */
 class LocalSettings(context: Context) {
     private class Session(context: Context) {
+        private val app = context.applicationContext
+        private val master by lazy {
+            MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        }
+
+        private fun encrypted(name: String) = EncryptedSharedPreferences.create(
+            app, name, master, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+
         val ticket = try {
             val directory = context.noBackupFilesDir
             RestoreTicket.open(directory.toPath()) {
@@ -17,9 +27,13 @@ class LocalSettings(context: Context) {
             }
         } catch (_: Exception) { null }
 
+        val stores = SettingsStores(ticket, ::encrypted) { name ->
+            app.getSharedPreferences(name, Context.MODE_PRIVATE).all.isNotEmpty()
+        }
+
         // A delayed caller from a former process must not match revision zero.
         val gate = RestoreGate(
-            initiallyBlocked = try { ticket?.clearAtStartup() != true } catch (_: Exception) { true },
+            initiallyBlocked = try { !stores.load() } catch (_: Exception) { true },
             initialRevision = java.security.SecureRandom().nextLong()
         )
     }
@@ -34,55 +48,59 @@ class LocalSettings(context: Context) {
         process ?: Session(context).also { process = it }
     }
     private val gate = session.gate
-
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "zero_agent_settings",
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+    private val stores = session.stores
 
     val restoreUnknown get() = gate.unknown
     fun revision() = synchronized(gate) { gate.revision }
 
     internal fun snapshot() = synchronized(gate) {
         check(!gate.unknown)
-        BackupV1.names.mapNotNull { name -> prefs.getString(name, null)?.let { name to it } }.toMap()
+        stores.values()
     }
 
     internal fun restore(expected: Long, patch: Map<String, String>) = synchronized(gate) {
+        require(patch.isNotEmpty() && BackupV1.names.containsAll(patch.keys))
         gate.commit(expected) {
-            checkNotNull(session.ticket).commit {
-                val editor = prefs.edit()
-                patch.forEach { (key, value) -> editor.putString(key, value) }
-                editor.commit() && patch.all { (key, value) -> prefs.getString(key, null) == value }
-            }
+            stores.publish(patch)
+            true
         }
     }
 
     internal fun saveChanges(changes: Map<String, String>) = synchronized(gate) {
         if (changes.isEmpty() || gate.unknown) return@synchronized
+        require(BackupV1.names.containsAll(changes.keys))
         gate.changed()
-        val editor = prefs.edit()
-        changes.forEach { (key, value) -> editor.putString(key, value) }
-        editor.apply()
+        stores.edit(changes).apply()
     }
 
-    fun get(name: String, fallback: String = ""): String = prefs.getString(name, fallback) ?: fallback
+    fun get(name: String, fallback: String = ""): String = synchronized(gate) {
+        if (name !in BackupV1.names) return@synchronized stores.legacy.getString(name, fallback) ?: fallback
+        if (gate.unknown) return@synchronized fallback
+        stores.settings.getString(name, fallback) ?: fallback
+    }
+
+    /** A stop, restore, or competing reservation invalidates the scan. */
+    internal fun reserveImport(expected: Long, assetId: String): Long? = synchronized(gate) {
+        if (gate.unknown || gate.revision != expected || assetId.isBlank() ||
+            get("seaartPendingState") != "download_requested" ||
+            get("seaartSelectedAssetId") != assetId || get("seaartImportReservation").isNotEmpty()
+        ) return@synchronized null
+        if (!putAllDurably("seaartImportReservation" to assetId)) return@synchronized null
+        gate.revision
+    }
 
     /** Persist the guard before issuing a non-idempotent external UI action. */
     fun putAllDurably(vararg values: Pair<String, String>): Boolean = synchronized(gate) {
-        if (!gate.permitsWrite(values.map { it.first })) return@synchronized false
+        val keys = values.mapTo(mutableSetOf()) { it.first }
+        if (!gate.permitsWrite(keys)) return@synchronized false
+        if (keys.any { it in BackupV1.names } && !BackupV1.names.containsAll(keys)) return@synchronized false
         gate.changed()
-        val edit = prefs.edit()
-        values.forEach { (name, value) -> edit.putString(name, value) }
-        edit.commit()
+        stores.edit(values.toMap()).commit()
     }
 
     fun put(name: String, value: String) = synchronized(gate) {
         if (!gate.permitsWrite(listOf(name))) return@synchronized
         gate.changed()
-        prefs.edit().putString(name, value).apply()
+        stores.edit(mapOf(name to value)).apply()
     }
 }

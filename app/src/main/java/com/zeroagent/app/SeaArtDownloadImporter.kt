@@ -20,6 +20,7 @@ object SeaArtDownloadImporter {
     private suspend fun scanOnce(context: Context): Result = withContext(Dispatchers.IO) {
         val settings = LocalSettings(context)
         if (settings.restoreUnknown) return@withContext Result("restore_pending")
+        val scanRevision = settings.revision()
         val id = settings.get("seaartPendingId")
         val state = settings.get("seaartPendingState")
         val since = settings.get("seaartDownloadIntentAt").toLongOrNull() ?: 0L
@@ -28,7 +29,7 @@ object SeaArtDownloadImporter {
         if (id.isBlank() || state != "download_requested" || since <= 0L || expectedName.isBlank() || assetId.isBlank() ||
             assetId !in settings.get("seaartRequestedAssetIds").split(','))
             return@withContext Result("not_pending")
-        if (settings.get("seaartImportReservation") == assetId) return@withContext Result("copy_outcome_unknown")
+        if (settings.get("seaartImportReservation").isNotEmpty()) return@withContext Result("copy_outcome_unknown")
         val rawTree = settings.get("seaartDownloadTree")
         if (rawTree.isBlank()) return@withContext Result("permission_needed")
         val tree = Uri.parse(rawTree)
@@ -89,8 +90,10 @@ object SeaArtDownloadImporter {
             val copyName = "post_seaart_${safeId}_${completedBefore + 1}_${System.currentTimeMillis()}.$extension"
             // Never retry a copy after an interruption with an uncertain result.
             if (settings.restoreUnknown) return@withContext Result("restore_pending")
-            if (!settings.putAllDurably("seaartImportReservation" to assetId)) return@withContext Result("copy_failed")
-            if (settings.restoreUnknown) return@withContext Result("restore_pending")
+            val reservation = settings.reserveImport(scanRevision, assetId)
+                ?: return@withContext Result("copy_outcome_unknown")
+            if (settings.restoreUnknown || settings.revision() != reservation)
+                return@withContext Result("copy_outcome_unknown")
             val copyUri = DocumentsContract.createDocument(resolver,
                 DocumentsContract.buildDocumentUriUsingTree(tree, rootId), mime, copyName)
                 ?: return@withContext Result("copy_failed", "Could not create post-ready copy")

@@ -7,6 +7,7 @@ import java.nio.channels.FileLock
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
@@ -37,6 +38,40 @@ internal class RestoreTicket private constructor(
 
     // No parsing or repair on startup. Even a zero-length or malformed ticket blocks.
     fun clearAtStartup(): Boolean = owner.isValid && Files.notExists(pending, NOFOLLOW_LINKS)
+
+    private val selected = pending.resolveSibling("settings-generation-v1")
+    private val staging = pending.resolveSibling("settings-generation-next-v1")
+
+    // This file contains only an opaque generation, never preferences or key material.
+    fun generation(): String? {
+        check(owner.isValid && Files.notExists(staging, NOFOLLOW_LINKS))
+        if (Files.notExists(selected, NOFOLLOW_LINKS)) return null
+        val bytes = ByteArray(36)
+        Files.newInputStream(selected, NOFOLLOW_LINKS).buffered().use { input ->
+            for (index in bytes.indices) bytes[index] = input.read().also { check(it >= 0) }.toByte()
+            check(input.read() == -1)
+        }
+        return String(bytes, Charsets.US_ASCII).also { check(UUID.fromString(it).toString() == it) }
+    }
+
+    /** Publish only after the encrypted snapshot commits. Keep the pending ticket
+     * through directory sync and readback, including on the first cutover. */
+    fun publish(previous: String?, write: (String) -> Boolean): String {
+        val next = UUID.randomUUID().toString()
+        check(commit {
+            check(generation() == previous)
+            if (!write(next)) return@commit false
+            check(generation() == previous)
+            FileChannel.open(staging, CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { channel ->
+                Channels.newOutputStream(channel).write(next.toByteArray(Charsets.US_ASCII))
+                channel.force(true)
+            }
+            Files.move(staging, selected, ATOMIC_MOVE)
+            syncDirectory()
+            generation() == next
+        })
+        return next
+    }
 
     private fun verify(token: ByteArray) {
         check(owner.isValid)
