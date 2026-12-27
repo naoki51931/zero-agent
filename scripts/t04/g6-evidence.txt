@@ -1,0 +1,5 @@
+goal ok 1 screen true false 0
+goal other 1 screen true false 0
+sequence ok 1 screen true false 0
+sequence other 1 screen true false 0
+sequence false 2 screen+screen true false 0

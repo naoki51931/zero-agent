@@ -12,38 +12,38 @@ import org.junit.Test
 class OpenRouterGoalVerifierTest {
     private suspend fun verify(transport: OpenRouterActionGateway.Transport) =
         OpenRouterGoalVerifier(OpenRouterActionGateway(transport))
-            .verify("mock-key", "anthropic/claude-opus-5.5", "Find results", "Results visible")
+            .decision("mock-key", "anthropic/claude-opus-5.5", "Find results", "Results: complete")
 
     private fun reply(content: String, finish: String = "stop") =
-        OpenRouterActionGateway.Reply(200, JSONObject().put("choices", JSONArray().put(
+        OpenRouterActionGateway.Reply(200, JSONObject().put("model","anthropic/claude-opus-5.5").put("choices", JSONArray().put(
             JSONObject().put("finish_reason", finish)
                 .put("message", JSONObject().put("content", content))
         )).toString())
 
-    @Test fun confirmsOnlyExactBooleanAndSendsOnce() = runBlocking {
+    @Test fun requiresQuotedStatusAndRetiresLegacyBooleans() = runBlocking {
         var calls = 0
-        assertTrue(verify { _, payload ->
+        assertEquals(GoalDecision.ACHIEVED, verify { _, payload ->
             calls++
             assertEquals("anthropic/claude-opus-5.5", JSONObject(payload).getString("model"))
-            reply("\n { \"completed\" : true } \t")
+            reply("""{"status":"achieved","evidence":"Results: complete"}""")
         })
         assertEquals(1, calls)
         for (text in listOf(
-            """{"completed":false}""", """{"completed":"true"}""",
+            """{"completed":true}""", """{"completed":false}""", """{"completed":"true"}""",
             """{completed:true}""", """{"completed":true,"completed":false}""",
             """{"completed":true,"extra":1}""", """{"completed":true,}""",
             """prose {"completed":true}""", """{"completed":true} extra""",
             """{"completed":true""", " " 
-        )) assertFalse(text, verify { _, _ -> reply(text) })
+        )) assertEquals(text, GoalDecision.UNKNOWN, verify { _, _ -> reply(text) })
     }
 
     @Test fun failsClosedOnMalformedTruncatedHttpAndTransportErrors() = runBlocking {
         var calls = 0
-        assertFalse(verify { _, _ -> calls++; reply("""{"completed":true}""", "length") })
-        assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(200, "{") })
-        assertFalse(verify { _, _ -> calls++; OpenRouterActionGateway.Reply(429) })
-        assertFalse(verify { _, _ -> calls++; throw SocketTimeoutException() })
-        assertFalse(verify { _, _ -> calls++; throw IOException() })
+        assertEquals(GoalDecision.UNKNOWN, verify { _, _ -> calls++; reply("""{"completed":true}""", "length") })
+        assertEquals(GoalDecision.UNKNOWN, verify { _, _ -> calls++; OpenRouterActionGateway.Reply(200, "{") })
+        assertEquals(GoalDecision.UNKNOWN, verify { _, _ -> calls++; OpenRouterActionGateway.Reply(429) })
+        assertEquals(GoalDecision.UNKNOWN, verify { _, _ -> calls++; throw SocketTimeoutException() })
+        assertEquals(GoalDecision.UNKNOWN, verify { _, _ -> calls++; throw IOException() })
         assertEquals(5, calls)
     }
 

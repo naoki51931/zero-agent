@@ -23,6 +23,13 @@ class LocalSettings(context: Context) {
         return edit.commit()
     }
 
+    /** One in-memory preference update, with the same asynchronous persistence as put. */
+    fun putBatch(vararg values: Pair<String, String>) {
+        val edit = prefs.edit()
+        values.forEach { (name, value) -> edit.putString(name, value) }
+        edit.apply()
+    }
+
     fun put(name: String, value: String) {
         prefs.edit().putString(name, value).apply()
     }

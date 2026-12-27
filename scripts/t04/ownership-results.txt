@@ -1,0 +1,24 @@
+old
+fake-dispatched pending=1
+restart pending=0 unknown=0
+foreign=1
+ownerLost=1
+underflow=1
+repeat=0
+late-reset-false=1
+capacity-false=0
+late-reset-true=1
+capacity-true=0
+wrap=1
+new
+fake-dispatched pending=1
+restart pending=0 unknown=0
+foreign=0
+ownerLost=0
+underflow=0
+repeat=0
+late-reset-false=0
+capacity-false=0
+late-reset-true=0
+capacity-true=0
+wrap=0

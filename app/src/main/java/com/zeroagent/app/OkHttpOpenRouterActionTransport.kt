@@ -61,7 +61,9 @@ internal class OkHttpOpenRouterActionTransport : OpenRouterActionGateway.Transpo
                                 val source = body.source()
                                 val oversized = body.contentLength() > OpenRouterActionGateway.MAX_RESPONSE_BYTES ||
                                     source.request(OpenRouterActionGateway.MAX_RESPONSE_BYTES + 1)
-                                OpenRouterActionGateway.Reply(it.code, if (oversized) "" else source.readUtf8(), oversized)
+                                val text = if (oversized) "" else Charsets.UTF_8.newDecoder()
+                                    .decode(java.nio.ByteBuffer.wrap(source.readByteArray())).toString()
+                                OpenRouterActionGateway.Reply(it.code, text, oversized)
                             }
                             if (continuation.isActive) continuation.resume(reply)
                         }
