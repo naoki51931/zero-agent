@@ -1,0 +1,16 @@
+左PR,右PR,共通非md,共通md,文脈込ハンク組,同一旧行数,同一追加位置数,旧行と追加位置,判断
+288,289,2,3,2,0,0,ChromeAssistService 〔—／—〕 ; XAccessibilityCollector 〔—／—〕,親カードの継承判定。isCardで親を遮断してからownerDigestを作る。混在URLの本文と画像を同時に拒否
+288,290,2,3,2,2,1,ChromeAssistService 〔506／506〕 ; XAccessibilityCollector 〔53／—〕,xCollectVerifiedを廃止する側にUnavailable捕捉を移し、親探索で無効カードを飛ばさない
+288,291,1,3,0,0,0,ChromeAssistService 〔—／—〕,X保存停止とSeaArt認証待ちを別jobで管理。別アプリへの遷移で収集を失効
+288,292,1,3,0,0,0,ChromeAssistService 〔—／—〕,投稿保存保留なら後続の画像判定POSTを起動しない。投稿URL検証から送信同意を推定しない
+288,294,1,3,0,0,0,ChromeAssistService 〔—／—〕,投稿JSONと設定復元は別ストア。復元保留中の新規調査と後着保存を止め、既存投稿を消さない
+289,290,2,3,8,19,5,"ChromeAssistService 〔269,271,280,305,401,483,486–487,491,497,499／269,401,497〕 ; XAccessibilityCollector 〔46,55–58,63,66–67／63,67〕",captureResearchEvidenceの引数・戻りとFrame生成、Anchorの所有証拠、破棄URIが競合。SurfaceとBatchの二重照合
+289,291,1,3,0,0,0,ChromeAssistService 〔—／—〕,Xのevent失効と認証待機の通知を両方維持。Chromeへ移動したらX画像は採用しない
+289,292,1,3,2,1,1,ChromeAssistService 〔1325／1325〕,onInterruptを一つにしてxCaptures.changedと提案失効を両方実施。判定中の旧URI送信を止める
+289,294,1,3,4,1,0,ChromeAssistService 〔279／—〕,撮影callbackでcontinuation・batch・operationsBlockedを併用。遅延URIを再利用しない
+290,291,1,3,0,0,0,ChromeAssistService 〔—／—〕,別窓・認証の判定を混用せずServiceで入口を分離。認証木をX結果として読まない
+290,292,1,3,1,0,0,ChromeAssistService 〔—／—〕,面確定後に画像判定へ渡す前にSurfaceと送信同意を再照合。ページ進行をAPI結果で代用しない
+290,294,1,3,11,2,0,"ChromeAssistService 〔474,559／—〕",待機の前後、スクロール直前、画像判定直前にも復元保留を再確認し旧面を破棄
+291,292,2,3,1,0,0,ChromeAssistService 〔—／—〕 ; LocalSettings 〔—／—〕,SeaArtRunの停止記録をputBatchで巻き戻さない。認証画面・保留中の画像POST禁止
+291,294,4,3,4,1,3,"CharacterDraftActivity 〔215／190,215〕 ; ChromeAssistService 〔—／—〕 ; LocalSettings 〔—／—〕 ; SeaArtAndroidFlow 〔—／41〕",CharacterDraftActivityで再開と開始を分離。advanceで停止と期限処理を先行。unknown・DL予約を保持
+292,294,10,3,32,51,23,"BrowserAgent 〔16／—〕 ; CharacterDraftStore 〔88／—〕 ; ChromeAssistService 〔547–548,663,1026,1032,1036,1094／524,532,540,548,663,1036,1094〕 ; LocalSettings 〔—／—〕 ; MainActivity 〔78–86,189,220,225,237–239,297–299,309–310,318,325,331,334–336,351–354,359,377,396,403,422,427／86,189,299,318,325,331,336,354,359,377,403,422,427〕 ; OkHttpOpenRouterActionTransport 〔—／—〕 ; ResearchVisionReviewer 〔85／—〕 ; SettingsBackup 〔59–60／60〕 ; XResearchResultsActivity 〔123–124／114,124〕 ; OpenRouterClient 〔15／—〕",PlanRequestsと復元の世代、putBatchとsaveChanges、全HTTP入口のguard、GET引数・料金表示を一本化
