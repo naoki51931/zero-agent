@@ -1,0 +1,58 @@
+package com.zeroagent.app
+object System { var now=2000000L; fun currentTimeMillis()=now }
+class Intent(a:Int,b:String) { companion object { const val ACTION_VIEW=1 } }
+object Uri { fun parse(s:String)=s }
+object SeaArtDownloadImporter { class Result(val status:String); fun scan(c:Any):Result = error("unexpected import") }
+class ChromeAssistService: android.accessibilityservice.AccessibilityService()/* PROOF */ {
+    var proof:(android.view.accessibility.AccessibilityNodeInfo)->Boolean={false}
+    // VERIFY
+    fun reconnect() { // CONNECT
+    }
+    class Panel {
+        val actions=mutableMapOf<String,()->Unit>()
+        val lines=mutableListOf<String>()
+        fun addView(line:String) { lines.add(line) }
+        fun addView(action:Pair<String,()->Unit>) { actions[action.first]=action.second }
+        fun removeAllViews() { actions.clear(); lines.clear() }
+    }
+    val loginPanel=Panel()
+    var loginView=Any()
+    fun label(s:String)=s
+    fun addView(action:Pair<String,()->Unit>) { actions.add(action.second) }
+    fun pauseActivity() { // PAUSE
+    }
+    fun refreshSeaArtStatus() {}
+    // HANDOFF
+    val body get()=this
+    val text="1"
+    val repeatInput get()=this
+    val loraInput get()=this
+    val modelInput get()=this
+    val id="job"
+    val row get()=this
+    fun optString(k:String)="fictional landscape prompt"
+    fun notify(s:String) {}
+    fun startActivity(i:Intent) { Count.launch++ }
+    val actions=mutableListOf<()->Unit>()
+    fun button(s:String,f:()->Unit)=s to f
+    fun addView(f:()->Unit) { actions.add(f) }
+    init { // BUTTONS
+    }
+    val event get()=this
+    val eventType=1
+    val minimizeForResearch:(()->Unit)?=null
+    val floatingDismissed=true
+    val panel:android.view.View?=null
+    val consentPanel=panel
+    var seaartNavigationPolling=false
+    var seaartImportPolling=false
+    var seaartFlowBusy=false
+    val scope get()=this
+    val queue=mutableListOf<suspend ()->Unit>()
+    fun launch(f:suspend ()->Unit) { queue.add(f) }
+    var delays=0
+    var tick:()->Unit={}
+    suspend fun delay(ms:Long) { if(ms==1500L && ++delays>1) throw EndPoll(); System.now+=ms; tick(); tick={} }
+    fun event() { // EVENT
+    }
+}

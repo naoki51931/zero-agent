@@ -27,6 +27,10 @@ import org.json.JSONObject
 class CharacterDraftActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var body: LinearLayout
+    private lateinit var loginPanel: LinearLayout
+    private lateinit var diagnostic: TextView
+    private lateinit var operation: TextView
+    private var loginView = Any()
     private lateinit var store: CharacterDraftStore
     private var pendingId: String? = null
 
@@ -39,12 +43,14 @@ class CharacterDraftActivity : Activity() {
             setBackgroundColor(Color.WHITE)
             setPadding(18, 24, 18, 32)
         }
+        loginPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(body)
         setContentView(scroll)
         render()
     }
     override fun onResume() {
         super.onResume()
+        showLoginHandoff()
         scope.launch {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
@@ -52,6 +58,10 @@ class CharacterDraftActivity : Activity() {
                 render()
             }
         }
+    }
+    override fun onPause() {
+        loginView = Any()
+        super.onPause()
     }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
     private fun label(value: String, size: Float = 15f) = TextView(this).apply {
@@ -61,11 +71,72 @@ class CharacterDraftActivity : Activity() {
         text = value; setOnClickListener { action() }
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
+    private fun refreshSeaArtStatus() {
+        val settings = LocalSettings(this)
+        diagnostic.text = "直近の操作診断: " + settings.get("seaartLastError").ifBlank { "なし" }
+        operation.text = "SeaArt操作状態: " + settings.get("seaartPendingState").ifBlank { "停止中" } +
+            "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"
+    }
+
+    private fun showLoginHandoff() {
+        refreshSeaArtStatus()
+        loginPanel.removeAllViews()
+        val view = Any()
+        loginView = view
+        val settings = LocalSettings(this)
+        val wait = SeaArtHandoff.snapshot(settings) ?: return
+        fun current(): Boolean {
+            if (view !== loginView) return false
+            if (wait != SeaArtHandoff.snapshot(settings)) {
+                notify("待機状態が変わりました。画面を開き直してください。")
+                return false
+            }
+            if (!SeaArtRun.expire(settings, SeaArtAuthGate.WAITING_STATE)) return true
+            loginView = Any()
+            loginPanel.removeAllViews()
+            refreshSeaArtStatus()
+            loginPanel.addView(label("認証待ちの期限が切れました。自動再送しません。"))
+            return false
+        }
+        if (!current()) return
+        loginPanel.addView(label("SeaArtの自動操作を保留中。Chromeでご本人がログインし、サイトとアカウントを確認してください。"))
+        loginPanel.addView(label(when (SeaArtHandoff.result(wait)) {
+            true -> "前回の観測ではSeaArtの表示先候補がありました。本人・ログイン・生成結果は未確認です。"
+            false -> "表示先を確認できません。自動操作は保留中です。"
+            null -> "再確認では表示先だけを調べます。入力・生成・保存や自動再開は行いません。"
+        }))
+        loginPanel.addView(button("ログイン後の表示先を再確認") {
+            if (!current()) return@button
+            if (SeaArtHandoff.request(settings, wait)) {
+                notify("Chromeの対象タブに手動で戻り、数秒後にこの画面で結果を確認してください")
+            } else notify("対象の待機を照合できません。自動操作は保留中です")
+        })
+        fun end(manual: Boolean) {
+            if (!current()) return
+            loginView = Any()
+            val stopped = SeaArtRun.stop(settings, SeaArtAuthGate.WAITING_STATE)
+            refreshSeaArtStatus()
+            loginPanel.removeAllViews()
+            loginPanel.addView(label(when {
+                !stopped -> "停止の記録を確認できません。再実行しないでください。"
+                settings.get("seaartPendingState").isNotEmpty() ->
+                    "自動操作を停止しました。結果が不明です。生成や保存を繰り返さないでください。"
+                manual -> "自動操作を終了しました。元のChromeタブに手動で戻ってください。生成・保存は未確認です。"
+                else -> "自動操作を停止しました。"
+            }))
+        }
+        loginPanel.addView(button("自動操作を終了して手動で続ける") { end(true) })
+        loginPanel.addView(button("この操作を停止") { end(false) })
+    }
     private fun render() {
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
+        body.addView(loginPanel)
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
-        body.addView(label("直近の操作診断: " + LocalSettings(this).get("seaartLastError", "なし")))
+        diagnostic = label("")
+        operation = label("")
+        refreshSeaArtStatus()
+        body.addView(diagnostic)
         body.addView(button("SeaArt操作ログを表示・更新") {
             val log = LocalSettings(this).get("seaartActionLog")
             android.app.AlertDialog.Builder(this)
@@ -83,7 +154,7 @@ class CharacterDraftActivity : Activity() {
             LocalSettings(this).put("seaartActionLog", "")
             notify("操作ログをクリアしました")
         })
-        body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
+        body.addView(operation)
         val handoff = LocalSettings(this)
         if (handoff.get("seaartPendingState") == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
@@ -188,6 +259,17 @@ class CharacterDraftActivity : Activity() {
                 val count = repeatInput.text.toString().toIntOrNull()
                 if (count == null || count !in 1..20) { notify("1〜20回を指定してください"); return@button }
                 val settings = LocalSettings(this)
+                val current = settings.get("seaartPendingState")
+                if (current.endsWith("_unknown") || current in SeaArtAuthGate.observed || current == "download_requested") {
+                    notify("進行中または結果未確認です。再送しません")
+                    return@button
+                }
+                SeaArtHandoff.reset()
+                settings.put("seaartAuthEpoch", "")
+                settings.put("seaartResumeState", "")
+                settings.put("seaartResumeSince", "")
+                settings.put("seaartAfterLogin", "")
+                settings.put("seaartModelConfirmed", "")
                 settings.put("seaartPendingId", id)
                 settings.put("seaartPendingPrompt", row.optString("prompt"))
                 settings.put("seaartPendingModel", modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" })
@@ -212,8 +294,10 @@ class CharacterDraftActivity : Activity() {
                 }
             })
             body.addView(button("SeaArt自動操作を中止") {
-                LocalSettings(this).put("seaartPendingState", "")
-                notify("SeaArt操作を中止しました")
+                val settings = LocalSettings(this)
+                val recorded = SeaArtRun.stop(settings, settings.get("seaartPendingState"))
+                showLoginHandoff()
+                notify(if (recorded) "SeaArt操作を中止しました" else "停止の記録を確認できません")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {
                 val prompt = row.optString("prompt") + "\nNegative: " + row.optString("negative_prompt")
