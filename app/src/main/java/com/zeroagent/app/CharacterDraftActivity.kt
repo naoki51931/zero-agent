@@ -132,6 +132,7 @@ class CharacterDraftActivity : Activity() {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
                 notify(when (result.status) {
                     "imported" -> "投稿待ちに登録: " + result.detail
+                    "restore_pending" -> "設定の復元結果が不明なため取り込みを保留しました"
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
                     "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
                     "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
@@ -192,8 +193,9 @@ class CharacterDraftActivity : Activity() {
                 val count = repeatInput.text.toString().toIntOrNull()
                 if (count == null || count !in 1..20) { notify("1〜20回を指定してください"); return@button }
                 val settings = LocalSettings(this)
-                if (settings.get("seaartPendingState").endsWith("_unknown")) {
-                    notify("前回の結果が不明なため、新しい生成を保留します")
+                val previous = settings.get("seaartPendingState")
+                if (previous.isNotBlank() && previous != "x_post_review_pending") {
+                    notify("前回の処理が未完了のため、新しい生成を保留します")
                     return@button
                 }
                 settings.put("seaartPendingId", id)
@@ -221,12 +223,21 @@ class CharacterDraftActivity : Activity() {
             })
             body.addView(button("SeaArt自動操作を中止") {
                 val settings = LocalSettings(this)
-                if (settings.get("seaartPendingState").endsWith("_unknown")) {
+                val state = settings.get("seaartPendingState")
+                if (state.endsWith("_unknown")) {
                     notify("既に停止中です。結果不明の記録を保持します")
                     return@button
                 }
-                settings.put("seaartPendingState", "")
-                notify("SeaArt操作を中止しました")
+                val stopped = when (state) {
+                    "download_requested" -> "download_result_unknown"
+                    "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu" ->
+                        "generation_result_unknown"
+                    else -> ""
+                }
+                val saved = try {
+                    settings.putAllDurably("seaartPendingState" to stopped)
+                } catch (_: Exception) { false }
+                notify(if (saved) "SeaArt操作を中止しました" else "中止の保存結果が不明です")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {
                 if (LocalSettings.operationsBlocked) return@button notify("設定の保存結果が不明なため保留します")

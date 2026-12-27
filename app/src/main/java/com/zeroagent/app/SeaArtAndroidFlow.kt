@@ -39,10 +39,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             } else if (!state.endsWith("_unknown")) settings.put("seaartPendingState", "")
             return
         }
-        // Keep timeout and post-submission evidence handling alive. No new generation.
-        if (settings.restoreUnknown && state !in setOf(
-                "awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu"
-            )) return
+        // Expiry above may still record an unknown result. No new generation or download.
+        if (settings.restoreUnknown) return
         // No LoRA requested: this is a configuration decision, not a UI
         // interaction. Skip before accessing Chrome's accessibility root,
         // which can be null while the IME/keyboard is active.

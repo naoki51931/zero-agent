@@ -145,10 +145,10 @@ internal object BackupV1 {
 
 internal class RestoreUnknown : Exception()
 
-internal class RestoreGate {
-    var revision = 0L
+internal class RestoreGate(initiallyBlocked: Boolean = false, initialRevision: Long = 0L) {
+    var revision = initialRevision
         private set
-    private val blocked = MutableStateFlow(false)
+    private val blocked = MutableStateFlow(initiallyBlocked)
     val state = blocked.asStateFlow()
     val unknown get() = blocked.value
 

@@ -19,6 +19,7 @@ object SeaArtDownloadImporter {
 
     private suspend fun scanOnce(context: Context): Result = withContext(Dispatchers.IO) {
         val settings = LocalSettings(context)
+        if (settings.restoreUnknown) return@withContext Result("restore_pending")
         val id = settings.get("seaartPendingId")
         val state = settings.get("seaartPendingState")
         val since = settings.get("seaartDownloadIntentAt").toLongOrNull() ?: 0L
@@ -87,7 +88,9 @@ object SeaArtDownloadImporter {
             val safeId = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
             val copyName = "post_seaart_${safeId}_${completedBefore + 1}_${System.currentTimeMillis()}.$extension"
             // Never retry a copy after an interruption with an uncertain result.
+            if (settings.restoreUnknown) return@withContext Result("restore_pending")
             if (!settings.putAllDurably("seaartImportReservation" to assetId)) return@withContext Result("copy_failed")
+            if (settings.restoreUnknown) return@withContext Result("restore_pending")
             val copyUri = DocumentsContract.createDocument(resolver,
                 DocumentsContract.buildDocumentUriUsingTree(tree, rootId), mime, copyName)
                 ?: return@withContext Result("copy_failed", "Could not create post-ready copy")

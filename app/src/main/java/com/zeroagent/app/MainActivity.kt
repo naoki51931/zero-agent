@@ -73,7 +73,7 @@ fun ZeroAgentApp(wallet: WalletManager, settings: LocalSettings) {
     var address by remember { mutableStateOf(wallet.getReceiveAddress() ?: "未作成") }
     var balance by remember { mutableLongStateOf(wallet.getBalanceSats()) }
     var backupPassword by remember { mutableStateOf("") }
-    val unknownMessage = "設定の保存結果が不明です。設定変更・復元・新規AI操作を停止しました。再起動後に設定を確認してください"
+    val unknownMessage = "設定の復元結果または保留票を確認できません。設定変更・復元・新規AI操作を停止しました。再起動しても自動解除されない場合があります。"
     val blocked by LocalSettings.restoreState.collectAsState()
     var backupMessage by remember { mutableStateOf(if (settings.restoreUnknown) unknownMessage else "") }
     var backupBusy by remember { mutableStateOf(false) }
