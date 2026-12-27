@@ -82,7 +82,7 @@ class ResearchVisionReviewer(private val context: Context) {
                 .header("Authorization", "Bearer " + key.trim())
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-            OkHttpClient().newCall(request).execute().use { response ->
+            OkHttpClient.Builder().withRestoreGuard().build().newCall(request).execute().use { response ->
                 require(response.isSuccessful) { "OpenRouter HTTP " + response.code + ": " + response.body?.string().orEmpty().take(160) }
                 JSONObject(response.body?.string().orEmpty()).getJSONArray("choices")
                     .getJSONObject(0).getJSONObject("message").getString("content").take(limit)

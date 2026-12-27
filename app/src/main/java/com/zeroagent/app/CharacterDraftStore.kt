@@ -37,22 +37,43 @@ class CharacterDraftStore(private val context: Context) {
         }
         return false
     }
-    @Synchronized fun attachImage(id: String, uri: Uri): Boolean {
+    @Synchronized fun attachImage(id: String, uri: Uri, expectedDigest: ByteArray? = null): Boolean {
         val rows = all()
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             if (row.optString("id") != id) continue
             val sequence = row.optJSONArray("image_paths")?.length() ?: 0
             val dest = File(dir, "draft_${id}_${sequence + 1}.img")
+            if (expectedDigest != null && !dest.createNewFile()) return false
             context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+                dest.outputStream().use { output ->
+                    input.copyTo(output)
+                    if (expectedDigest != null) output.fd.sync()
+                }
             } ?: return false
             require(dest.length() in 8L..20_000_000L) { "Invalid image size" }
+            if (expectedDigest != null) {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                dest.inputStream().use { stream ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val size = stream.read(buffer)
+                        if (size < 0) break
+                        digest.update(buffer, 0, size)
+                    }
+                }
+                if (!digest.digest().contentEquals(expectedDigest)) return false
+            }
             val images = row.optJSONArray("image_paths") ?: org.json.JSONArray()
             images.put(dest.absolutePath)
             row.put("image_paths", images)
             row.put("image_path", dest.absolutePath).put("status", "ready_for_post_review")
             manifest.writeText(rows.toString(2))
+            if (expectedDigest != null) {
+                val saved = all().optJSONObject(i) ?: return false
+                return saved.optString("id") == id &&
+                    saved.optJSONArray("image_paths")?.optString(sequence) == dest.absolutePath
+            }
             return true
         }
         return false
@@ -85,7 +106,7 @@ object CharacterDraftPlanner {
             val request = Request.Builder().url("https://openrouter.ai/api/v1/chat/completions")
                 .header("Authorization", "Bearer " + settings.get("apiKey").trim())
                 .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-            OkHttpClient().newCall(request).execute().use { response ->
+            OkHttpClient.Builder().withRestoreGuard().build().newCall(request).execute().use { response ->
                 require(response.isSuccessful) { "OpenRouter HTTP " + response.code }
                 val raw = JSONObject(response.body?.string().orEmpty()).getJSONArray("choices")
                     .getJSONObject(0).getJSONObject("message").getString("content")

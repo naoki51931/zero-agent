@@ -48,7 +48,7 @@ class CharacterDraftActivity : Activity() {
         scope.launch {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
-                notify("SeaArt画像を投稿待ちへ自動登録: " + result.detail)
+                notify("SeaArt画像を4枚保存しました")
                 render()
             }
         }
@@ -85,9 +85,13 @@ class CharacterDraftActivity : Activity() {
         })
         body.addView(label("SeaArt操作状態: " + LocalSettings(this).get("seaartPendingState", "未開始") + "。結果IDとダウンロード後のファイル名・日時が一致する場合だけ取り込みます。照合できない場合は手動で保存・選択してください。"))
         val handoff = LocalSettings(this)
-        if (handoff.get("seaartPendingState") == "x_post_review_pending") {
+        if (handoff.copyPending()) {
+            body.addView(label("前回のコピー結果が不明です。保存先と下書きを手動で確認してください。自動再送はしません。"))
+        } else if (handoff.get("seaartPendingState") == "x_post_review_pending") {
             body.addView(label("画像生成・保存が完了しました。X投稿用の画像と文章を確認してください。", 18f))
             body.addView(button("X投稿画面を開く（投稿前に確認）") {
+                if (LocalSettings.operationsBlocked) return@button notify("設定の保存結果が不明なため保留します")
+                if (handoff.copyPending() || handoff.get("seaartPendingState") != "x_post_review_pending") return@button
                 val uris = handoff.get("seaartPostCopyUris").split("|")
                     .filter { it.isNotBlank() }.take(4).map(Uri::parse)
                 if (uris.isEmpty()) {
@@ -130,7 +134,8 @@ class CharacterDraftActivity : Activity() {
             scope.launch {
                 val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
                 notify(when (result.status) {
-                    "imported" -> "投稿待ちに登録: " + result.detail
+                    "imported" -> "SeaArt画像を4枚保存しました"
+                    "restore_pending" -> "設定の復元結果が不明なため取り込みを保留しました"
                     "permission_needed" -> "ダウンロードフォルダの選択が必要です"
                     "copy_outcome_unknown", "copy_failed" -> "取り込み結果を確認できません。重複防止のため手動で確認してください"
                     "ambiguous" -> "候補が複数あります。手動で画像を選択してください"
@@ -141,6 +146,7 @@ class CharacterDraftActivity : Activity() {
             }
         })
         body.addView(button("AIにキャラを選ばせて生成案を作成（OpenRouter料金あり）") {
+            if (LocalSettings.operationsBlocked) return@button notify("設定の保存結果が不明なため保留します")
             val settings = LocalSettings(this)
             if (settings.get("apiKey").isBlank() || settings.get("model").isBlank()) {
                 notify("OpenRouter APIキーとモデルを設定してください")
@@ -150,9 +156,10 @@ class CharacterDraftActivity : Activity() {
                 try {
                     val observations = ResearchEvidenceStore(this@CharacterDraftActivity).use { it.imageLikes() }
                     val draft = CharacterDraftPlanner.select(settings, observations)
+                    if (settings.restoreUnknown) return@launch
                     store.add(draft)
                     render()
-                } catch (e: Exception) { notify("キャラ選択失敗: " + e.message.orEmpty().take(130)) }
+                } catch (e: Exception) { notify("キャラ選択を中止しました") }
             }
         })
         val rows = store.list()
@@ -185,23 +192,32 @@ class CharacterDraftActivity : Activity() {
             val repeatInput = EditText(this).apply { hint = "生成回数（1〜20）"; inputType = InputType.TYPE_CLASS_NUMBER; setText("1") }
             body.addView(repeatInput)
             body.addView(button("SeaArt指定回数生成を開始") {
+                if (LocalSettings.operationsBlocked) return@button notify("設定の保存結果が不明なため保留します")
                 val count = repeatInput.text.toString().toIntOrNull()
                 if (count == null || count !in 1..20) { notify("1〜20回を指定してください"); return@button }
                 val settings = LocalSettings(this)
-                settings.put("seaartPendingId", id)
-                settings.put("seaartPendingPrompt", row.optString("prompt"))
-                settings.put("seaartPendingModel", modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" })
-                settings.put("seaartPendingLora", loraInput.text.toString())
-                settings.put("seaartRepeatTotal", count.toString())
-                settings.put("seaartRepeatCompleted", "0")
-                settings.put("seaartImagesInRound", "0")
-                settings.put("seaartImportedNames", "")
-                settings.put("seaartPostCopyUris", "")
-                settings.put("seaartXHandoffReady", "")
-                settings.put("seaartLastError", "")
-                settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
-                settings.put("seaartPendingState", "awaiting_create")
-                settings.put("seaartPendingSince", System.currentTimeMillis().toString())
+                val started = try {
+                    settings.startSeaArt(
+                        "seaartPendingId" to id,
+                        "seaartPendingPrompt" to row.optString("prompt"),
+                        "seaartPendingModel" to modelInput.text.toString().ifBlank { "GR-Illustrious 3in1" },
+                        "seaartPendingLora" to loraInput.text.toString(),
+                        "seaartRepeatTotal" to count.toString(),
+                        "seaartRepeatCompleted" to "0",
+                        "seaartImagesInRound" to "0",
+                        "seaartImportedNames" to "",
+                        "seaartPostCopyUris" to "",
+                        "seaartXHandoffReady" to "",
+                        "seaartLastError" to "",
+                        "seaartActionLog" to "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n",
+                        "seaartPendingState" to "awaiting_create",
+                        "seaartPendingSince" to System.currentTimeMillis().toString()
+                    )
+                } catch (_: Exception) { false }
+                if (!started) {
+                    notify("前回の処理または保存結果を確認できないため、生成を保留します")
+                    return@button
+                }
                 notify("SeaArtで創作→モデル→LoRA→生成を自動操作します。ログイン済みであることを確認してください")
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
@@ -212,10 +228,12 @@ class CharacterDraftActivity : Activity() {
                 }
             })
             body.addView(button("SeaArt自動操作を中止") {
-                LocalSettings(this).put("seaartPendingState", "")
-                notify("SeaArt操作を中止しました")
+                val settings = LocalSettings(this)
+                val saved = try { settings.stopSeaArt() } catch (_: Exception) { false }
+                notify(if (saved) "SeaArt操作を停止しました。結果不明の記録は保持します" else "中止の保存結果が不明です")
             })
             body.addView(button("プロンプトをコピーしてSeaArtを開く") {
+                if (LocalSettings.operationsBlocked) return@button notify("設定の保存結果が不明なため保留します")
                 val prompt = row.optString("prompt") + "\nNegative: " + row.optString("negative_prompt")
                 (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("SeaArt prompt", prompt))

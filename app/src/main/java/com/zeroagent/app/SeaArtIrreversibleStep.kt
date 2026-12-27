@@ -10,7 +10,10 @@ internal class SeaArtIrreversibleStep(
         expected: Set<String>, pending: String, accepted: String,
         vararg evidence: Pair<String, String>, dispatch: () -> Boolean
     ): Boolean? {
-        if (readState() !in expected || !persist((evidence.asList() + ("seaartPendingState" to pending)).toTypedArray())) return null
+        // A generation or download intent never owns a copy reservation.
+        if (evidence.any { it.first == "seaartImportReservation" } || readState() !in expected) return null
+        val writes = (evidence.asList() + ("seaartPendingState" to pending)).toTypedArray()
+        if (!persist(writes) || readState() != pending) return null
         return dispatch().also { if (it) accept(accepted) }
     }
 }
