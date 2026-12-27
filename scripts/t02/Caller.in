@@ -8,6 +8,21 @@ class ChromeAssistService: android.accessibilityservice.AccessibilityService()/*
     // VERIFY
     fun reconnect() { // CONNECT
     }
+    class Panel {
+        val actions=mutableMapOf<String,()->Unit>()
+        val lines=mutableListOf<String>()
+        fun addView(line:String) { lines.add(line) }
+        fun addView(action:Pair<String,()->Unit>) { actions[action.first]=action.second }
+        fun removeAllViews() { actions.clear(); lines.clear() }
+    }
+    val loginPanel=Panel()
+    var loginView=Any()
+    fun label(s:String)=s
+    fun addView(action:Pair<String,()->Unit>) { actions.add(action.second) }
+    fun pauseActivity() { // PAUSE
+    }
+    fun refreshSeaArtStatus() {}
+    // HANDOFF
     val body get()=this
     val text="1"
     val repeatInput get()=this
@@ -19,7 +34,7 @@ class ChromeAssistService: android.accessibilityservice.AccessibilityService()/*
     fun notify(s:String) {}
     fun startActivity(i:Intent) { Count.launch++ }
     val actions=mutableListOf<()->Unit>()
-    fun button(s:String,f:()->Unit)=f
+    fun button(s:String,f:()->Unit)=s to f
     fun addView(f:()->Unit) { actions.add(f) }
     init { // BUTTONS
     }

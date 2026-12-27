@@ -25,11 +25,17 @@ with tempfile.TemporaryDirectory() as d:
             '// VERIFY', 'override fun confirms(root:android.view.accessibility.AccessibilityNodeInfo, job:String, since:String, step:String)=proof(root)')
     connect = service.split('override fun onServiceConnected() {',1)[1].split('val manager =',1)[0]
     template = template.replace('// CONNECT', connect)
+    ui = "fun showLoginHandoff() {}"
+    if 'private fun showLoginHandoff()' in activity:
+        ui = activity[activity.index('private fun showLoginHandoff()'):activity.index('private fun render()')]
+        ui = ui.replace('private fun showLoginHandoff()', 'fun showLoginHandoff()')
+    pause = activity.split('override fun onPause() {',1)[1].split('super.onPause()',1)[0] if 'override fun onPause() {' in activity else ''
+    template = template.replace('// HANDOFF', ui).replace('// PAUSE',pause)
     (tmp/'Caller.kt').write_text(template.replace('// BUTTONS',buttons).replace('// EVENT',event))
     jar = str(tmp/'test.jar')
     subprocess.run(['kotlinc','-nowarn',*map(str,tmp.glob('*.kt')),
                     *map(str,Path('scripts/t02').glob('*.kt')),'-d',jar],check=True)
-    suites = ['NoProviderKt'] if native else ['ProbeKt','ContinuityKt']
+    suites = ['NoProviderKt','ManualKt'] if native else ['ProbeKt','ContinuityKt']
     if native and os.getenv('T02_REPLAY'):
         suites.append('ProbeKt')
     for suite in suites:

@@ -598,6 +598,7 @@ class ChromeAssistService : AccessibilityService() {
     override fun onServiceConnected() {
         // Reconnection alone gives no permission to resume. Enforce the original deadline
         // even if Chrome never emits another event.
+        SeaArtHandoff.reset()
         val pendingSettings = LocalSettings(this)
         val pendingStep = pendingSettings.get("seaartPendingState")
         if (pendingStep in SeaArtAuthGate.observed) SeaArtRun.expire(pendingSettings, pendingStep)
@@ -839,6 +840,7 @@ class ChromeAssistService : AccessibilityService() {
             val runSettings = LocalSettings(this)
             val runSince = runSettings.get("seaartPendingSince")
             val runId = runSettings.get("seaartPendingId")
+            val loginWait = SeaArtHandoff.snapshot(runSettings)
             if (pending in SeaArtAuthGate.observed || pending == "download_requested") {
                 minimizeForResearch?.invoke()
                 if (!floatingDismissed) panel?.visibility = android.view.View.VISIBLE
@@ -858,6 +860,7 @@ class ChromeAssistService : AccessibilityService() {
                             if (current !in SeaArtAuthGate.observed || prefs.get("seaartPendingId") != runId ||
                                 prefs.get("seaartPendingSince") != runSince ||
                                 SeaArtRun.expire(prefs, current)) break
+                            if (loginWait != null && loginWait != SeaArtHandoff.snapshot(prefs)) break
                             val activeRoot = rootInActiveWindow
                             val chromeForeground = activeRoot?.packageName?.toString() == "com.android.chrome"
                             // Do not recycle the service-owned active root before advance().
@@ -900,7 +903,8 @@ class ChromeAssistService : AccessibilityService() {
                         delay(900)
                         val prefs = LocalSettings(this@ChromeAssistService)
                         if (prefs.get("seaartPendingId") != runId || prefs.get("seaartPendingSince") != runSince ||
-                            prefs.get("seaartPendingState") != pending) return@launch
+                            prefs.get("seaartPendingState") != pending ||
+                            loginWait != SeaArtHandoff.snapshot(prefs)) return@launch
                         SeaArtAndroidFlow(this@ChromeAssistService).advance()
                     } finally { seaartFlowBusy = false }
                 }

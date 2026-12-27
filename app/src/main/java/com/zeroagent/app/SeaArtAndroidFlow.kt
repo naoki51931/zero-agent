@@ -55,9 +55,10 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             val hold = "本人・アカウントと現在のSeaArt画面を確認できないため保留中。自動操作しません"
             if (settings.get("seaartLastError") != hold) settings.put("seaartLastError", hold)
         }
+        val request = if (waiting) SeaArtHandoff.take(settings) else null
+        if (request != null) SeaArtHandoff.finish(settings, request, false)
         if (!unlocked()) return
-        // Avoid traversing authentication forms at all when identity is unverifiable.
-        if ((waiting || afterLogin) && service !is SeaArtOwnerEvidence) return
+        if (request == null && (waiting || afterLogin) && service !is SeaArtOwnerEvidence) return
         // No LoRA requested: this is a configuration decision, not a UI
         // interaction. Skip before accessing Chrome's accessibility root,
         // which can be null while the IME/keyboard is active.
@@ -83,6 +84,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 val web = node.className?.toString() == "android.webkit.WebView"
                 if (web && !inPage) pages++
                 if (inPage || web) {
+                    // The manual address check never enters the page or reads its labels.
+                    if (request != null) return true
                     nodes.add(node)
                     // Descendants of form fields may repeat their contents.
                     if (node.isPassword || node.isEditable || node.className?.toString() == "android.widget.EditText")
@@ -114,6 +117,20 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 (detail && step in setOf("awaiting_model_menu", "awaiting_model_choice",
                     "awaiting_model_verification", "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor")) ||
                 step in setOf("awaiting_download_detail", "awaiting_image_download_menu")
+            if (request != null) {
+                val current = service.rootInActiveWindow ?: return
+                try {
+                    val candidate = (urlConfirmed || home) && compatible(saved) && current == root &&
+                        current.refresh() && current.windowId == root.windowId && bar.refresh() &&
+                        bar.isVisibleToUser && !bar.isFocused && !bar.isPassword &&
+                        bar.viewIdResourceName == "com.android.chrome:id/url_bar" &&
+                        bar.text?.toString() == url && unchanged() && unlocked()
+                    SeaArtHandoff.finish(settings, request, candidate)
+                } finally {
+                    if (current !== root) current.recycle()
+                }
+                return
+            }
             var stale = false
             val markers = nodes.asSequence().flatMap { node ->
                 when {
@@ -157,7 +174,9 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             }
             when (decision) {
                 is SeaArtAuthGate.Decision.Pause -> {
+                    SeaArtHandoff.reset()
                     settings.putAllDurably(
+                        "seaartAuthEpoch" to java.util.UUID.randomUUID().toString(),
                         "seaartResumeState" to decision.resumeState,
                         "seaartResumeSince" to settings.get("seaartPendingSince"),
                         "seaartPendingState" to SeaArtAuthGate.WAITING_STATE,
