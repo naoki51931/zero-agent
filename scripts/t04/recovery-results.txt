@@ -1,0 +1,12 @@
+intent-restart 1 0 0
+killed-after-dispatch 1 0 0
+cancel-replay-stale-owner 1 0 0
+proven-unsent 1 1 0
+lost-commit-ack 2 1 0
+failed-final-write 2 1 0
+duplicate-and-full 2 1 1
+corrupt UNKNOWN unchanged
+partial UNKNOWN unchanged
+same-request-race 1 0 0
+capacity-race 4 0 0
+settings-retired-and-current 1 0 1

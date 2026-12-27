@@ -45,7 +45,7 @@ internal data class UsageRow(val number: Long, val purpose: UsagePurpose, val re
 
 internal data class UsageView(
     val rows: List<UsageRow> = emptyList(), val pending: Long = 0, val unknown: Long = 0,
-    val reset: Boolean = false
+    val reset: Boolean = false, val exhausted: Boolean = false
 )
 
 /** Process-local observations only. No prices, reservations, authorizations or billing totals. */
@@ -57,13 +57,21 @@ internal class UsageJournal(private val capacity: Int = 4096) {
     private data class Claim(val number: Long, var known: Boolean)
     private val receipts = mutableMapOf<String, Claim>()
 
-    internal class Ticket(val number: Long) { var closed = false }
+    // Identity is the capability. A number alone cannot close another request.
+    internal class Ticket(val number: Long)
+    private val active = mutableSetOf<Ticket>()
 
     @Synchronized fun start(purpose: UsagePurpose): Ticket {
         val old = updates.value
-        val row = UsageRow(++serial, purpose, UsageReport(UsageStatus.PENDING))
-        updates.value = old.copy(rows = listOf(row) + old.rows.take(5), pending = old.pending + 1)
-        return Ticket(serial)
+        if (serial == Long.MAX_VALUE) {
+            updates.value = old.copy(exhausted = true)
+            return Ticket(0) // observation unavailable, never registered
+        }
+        val ticket = Ticket(++serial)
+        active.add(ticket)
+        val row = UsageRow(serial, purpose, UsageReport(UsageStatus.PENDING))
+        updates.value = old.copy(rows = listOf(row) + old.rows.take(5), pending = active.size.toLong())
+        return ticket
     }
 
     @Synchronized fun settingsChanged() {
@@ -73,22 +81,24 @@ internal class UsageJournal(private val capacity: Int = 4096) {
     }
 
     @Synchronized fun finish(ticket: Ticket, result: UsageReport, receipt: String? = null) {
-        if (ticket.closed) return
-        ticket.closed = true
+        if (!active.remove(ticket)) return
         val old = updates.value
         var rows = old.rows
         var unknown = old.unknown
         var report = result
         if (ticket.number <= retiredThrough && result.status != UsageStatus.NOT_SENT)
             report = UsageReport(UsageStatus.PREVIOUS)
-        if (receipt != null) {
+        if (receipt != null && ticket.number > retiredThrough) {
             val prior = receipts[receipt]
             when {
                 prior != null -> {
                     report = UsageReport(UsageStatus.DUPLICATE)
-                    if (prior.known) unknown++
-                    prior.known = false
-                    rows = rows.map { if (it.number == prior.number) it.copy(report = report) else it }
+                    // Late replies cannot revise a more recent observation.
+                    if (prior.number < ticket.number && prior.number > retiredThrough) {
+                        if (prior.known) unknown++
+                        prior.known = false
+                        rows = rows.map { if (it.number == prior.number) it.copy(report = report) else it }
+                    }
                 }
                 receipts.size >= capacity -> report = UsageReport(UsageStatus.CAPACITY)
                 else -> receipts[receipt] = Claim(ticket.number, report.status == UsageStatus.REPORTED)
@@ -97,7 +107,7 @@ internal class UsageJournal(private val capacity: Int = 4096) {
         if (report.status != UsageStatus.NOT_SENT && report.status != UsageStatus.REPORTED) unknown++
         // Never reinsert an evicted or retired row, or move a late reply ahead of a newer request.
         rows = rows.map { if (it.number == ticket.number) it.copy(report = report) else it }
-        updates.value = old.copy(rows = rows, pending = old.pending - 1, unknown = unknown)
+        updates.value = old.copy(rows = rows, pending = active.size.toLong(), unknown = unknown)
     }
 }
 
