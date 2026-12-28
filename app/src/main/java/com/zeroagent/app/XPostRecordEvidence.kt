@@ -18,8 +18,28 @@ internal object XPostRecordEvidence {
     )
     private val sensitive = Regex("(?i)password|passcode|authentication code|パスワード|暗証番号|認証コード")
 
-    fun status(raw: String): Status? = runCatching {
-        val uri = URI(raw.trim())
+    private val escape = Regex("%([0-9A-Fa-f]{2})")
+    private val invisible = Regex("[\\p{Cc}\\p{Cf}]")
+    private val numericStatus = Regex("""(?i)(?:^|/|\s)status/\p{Nd}""")
+    private val platformStatus = Regex("""(?i)(?<![\w-])(?:x|twitter)\.com[^\s?#]*/[^/\s?#]+/status(?:/|$|[?#])""")
+
+    // Only a veto. Never use decoded or partial text to construct a post identity.
+    private fun hasStatusHint(value: String): Boolean {
+        val decoded = escape.replace(value) { it.groupValues[1].toInt(16).toChar().toString() }
+        val visible = invisible.replace(decoded, "")
+        return numericStatus.containsMatchIn(visible) || platformStatus.containsMatchIn(visible)
+    }
+
+    fun isCard(resourceId: String): Boolean {
+        val prefix = "com.twitter.android:id/"
+        return resourceId.startsWith(prefix) && resourceId.removePrefix(prefix) in cardIds
+    }
+
+    fun status(raw: String): Status? = parseStatus(raw, rejectEmbedded = true)
+
+    private fun parseStatus(raw: String, rejectEmbedded: Boolean): Status? = runCatching {
+        val uri = URI(raw.trim(' '))
+        if (rejectEmbedded && (hasStatusHint(uri.rawQuery.orEmpty()) || hasStatusHint(uri.rawFragment.orEmpty()))) return null
         val host = uri.host?.lowercase(Locale.ROOT) ?: return null
         if (!uri.scheme.equals("https", true) || host !in hosts || uri.userInfo != null ||
             (uri.port != -1 && uri.port != 443)) return null
@@ -48,16 +68,19 @@ internal object XPostRecordEvidence {
     }
 
     fun fromCard(resourceId: String, body: String, description: String): Record? {
-        val prefix = "com.twitter.android:id/"
-        if (!resourceId.startsWith(prefix) || resourceId.removePrefix(prefix) !in cardIds) return null
+        if (!isCard(resourceId)) return null
         val content = body.trim()
         if (content.isBlank() || content.length > 2_000 || sensitive.containsMatchIn(content) ||
-            status(content) != null || parseCount(content) != null || description.length > 6_000) return null
+            parseStatus(content, rejectEmbedded = false) != null || parseCount(content) != null || description.length > 6_000) return null
         // Accept only separate semantic lines in the description of the same verified card.
         // Never lift the first URL or count from a post body or a neighboring card.
-        val parts = description.lineSequence().map { it.trim().replace('，', ',') }.filter { it.isNotBlank() }.toList()
-        val links = parts.mapNotNull(::status).distinct()
-        val metrics = parts.mapNotNull(::parseCount).distinct()
+        val parts = description.lineSequence().map { it.trim(' ').replace('，', ',') }.filter { it.isNotBlank() }.toList()
+        val links = mutableSetOf<Status>()
+        for (part in parts) {
+            val link = status(part)
+            if (link != null) links.add(link) else if (hasStatusHint(part)) return null
+        }
+        val metrics = parts.mapNotNull { parseCount(it.trim()) }.distinct()
         if (links.size != 1 || metrics.size != 1) return null
         return Record(links.single(), content, metrics.single())
     }

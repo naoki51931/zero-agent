@@ -50,7 +50,8 @@ object XAccessibilityCollector {
             val rawText = node.text?.toString().orEmpty()
             val resource = node.viewIdResourceName.orEmpty()
             val record = XPostRecordEvidence.fromCard(resource, rawText, description)
-            val activePost = record?.status?.id ?: post
+            // Even an unverified nested card ends the parent's media scope.
+            val activePost = if (XPostRecordEvidence.isCard(resource)) record?.status?.id else post
             val activeCard = if (record == null) card else box(node)
             if (activePost != null && activeCard != null && node.className?.toString()?.contains("Image", true) == true) {
                 val hashes = description.lineSequence()
