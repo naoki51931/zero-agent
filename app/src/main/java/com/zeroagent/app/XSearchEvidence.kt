@@ -76,7 +76,7 @@ internal object XSearchEvidence {
     }
 
     fun destination(nodes: List<Node>, query: String): Destination {
-        if (query.isBlank() || isBlocked(nodes) || searchField(nodes)?.let { nodes[it].focused } == true)
+        if (query.isBlank() || isBlocked(nodes) || nodes.any { it.visible && it.editable && it.focused })
             return Destination.UNCONFIRMED
         val markers = nodes.filter { it.visible && !it.editable && id(it) in resultIds }.flatMap(::labels)
         val matches = markers.mapNotNull { label ->

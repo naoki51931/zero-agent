@@ -17,6 +17,15 @@ class SeaArtLoraTest {
                             attempt: Int = 8, name: String = "Rose", current: Boolean = true) =
         SeaArtLora.decide(state, name, nodes, attempt, current)
 
+    @Test fun recoverAnAlreadyOpenSelectorWithoutClickingAgain() {
+        assertEquals(Step.Click(3, SeaArtLora.VERIFY),
+            SeaArtLora.decideAfterReturn(SeaArtLora.MENU, "Rose", selector + option, 1, true))
+        assertEquals(Step.Verified,
+            SeaArtLora.decideAfterReturn(SeaArtLora.MENU, "Rose", applied, 1, true))
+        assertEquals(Step.Stop,
+            SeaArtLora.decideAfterReturn(SeaArtLora.MENU, "Rose", selector + option, 8, false))
+    }
+
     @Test fun mainReproduction() {
         val oldRows = listOf("Rose XL", "Rose")
         val clicked = oldRows.first { it.contains("Rose", true) }

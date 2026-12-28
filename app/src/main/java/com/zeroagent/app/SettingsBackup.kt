@@ -34,9 +34,10 @@ object SettingsBackup {
             .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             .put("data", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-        context.contentResolver.openOutputStream(uri, "wt")?.use {
-            it.write(envelope.toString().toByteArray(Charsets.UTF_8))
-        } ?: error("保存先を開けません")
+        writeSettingsEnvelope(
+            serialize = { envelope.toString() },
+            open = { context.contentResolver.openOutputStream(uri, "wt") }
+        )
     }
 
     fun restore(context: Context, uri: Uri, password: String, settings: LocalSettings) {

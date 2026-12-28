@@ -32,6 +32,18 @@ internal object SeaArtLora {
     fun active(since: Long, now: Long, sameRun: Boolean): Boolean =
         sameRun && since > 0 && now - since in 0..900_000L
 
+    /** An already applied LoRA or open selector can be encountered after navigation recovery. */
+    fun decideAfterReturn(state: String, request: String, nodes: List<Node>, attempt: Int, current: Boolean): Step {
+        if (state in setOf(MENU, CHOICE)) {
+            if (decide(VERIFY, request, nodes, attempt, current) == Step.Verified) return Step.Verified
+            if (state == MENU) {
+                val choice = decide(CHOICE, request, nodes, attempt, current)
+                if (choice is Step.Click) return choice
+            }
+        }
+        return decide(state, request, nodes, attempt, current)
+    }
+
     fun decide(state: String, request: String, nodes: List<Node>, attempt: Int, current: Boolean): Step {
         if (!current || state !in guarded || attempt !in 1..LIMIT) return Step.Stop
         val name = request.trim()
