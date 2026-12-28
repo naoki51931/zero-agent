@@ -24,7 +24,7 @@ internal object XPostRecordEvidence {
     private val platformStatus = Regex("""(?i)(?<![\w-])(?:x|twitter)\.com[^\s?#]*/[^/\s?#]+/status(?:/|$|[?#])""")
 
     // Only a veto. Never use decoded or partial text to construct a post identity.
-    private fun hasStatusHint(value: String): Boolean {
+    fun hasStatusHint(value: String): Boolean {
         val decoded = escape.replace(value) { it.groupValues[1].toInt(16).toChar().toString() }
         val visible = invisible.replace(decoded, "")
         return numericStatus.containsMatchIn(visible) || platformStatus.containsMatchIn(visible)
@@ -66,6 +66,16 @@ internal object XPostRecordEvidence {
                 .takeIf { it in 0..1_000_000_000L }
         }.getOrNull()
     }
+
+    private const val prefix = "com.twitter.android:id/"
+
+    // A structural wrapper supplies no identity. Unknown containers end the scope.
+    fun transparentLayout(resource: String, type: String, clickable: Boolean, body: String, description: String) =
+        resource == prefix + "layout" && !clickable && body.isBlank() && description.isBlank() &&
+            (type == "View" || type == "android.view.View" || type == "android.widget.FrameLayout")
+
+    fun mediaLeaf(resource: String, type: String, children: Int) =
+        resource.isEmpty() && children == 0 && (type == "ImageView" || type == "android.widget.ImageView")
 
     fun fromCard(resourceId: String, body: String, description: String): Record? {
         if (!isCard(resourceId)) return null

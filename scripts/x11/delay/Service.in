@@ -1,0 +1,74 @@
+package com.zeroagent.app
+import android.content.Context
+import kotlinx.coroutines.*
+import kotlin.coroutines.resume
+import kotlin.coroutines.coroutineContext
+
+object AccessibilityEvent {
+    const val TYPE_WINDOW_STATE_CHANGED = 1
+    const val TYPE_VIEW_SCROLLED = 2
+}
+class Event(val eventType:Int, val packageName:String="com.twitter.android")
+
+internal class ChromeAssistService(val mode:String) : Context() {
+    var xResearchToken = 1
+    var xResearchActive = true
+    var destination = true
+    val contentResolver = Resolver(mode)
+    val mainExecutor = 1
+    var running: Job? = null
+    var late: AccessibilityService.TakeScreenshotCallback? = null
+    suspend fun delay(ms:Long) {}
+    fun scrollXResults() = true
+    var captures = 0
+    var downstream = 0
+    var current = frame(card(image()))
+    val initial = current!!
+    fun xImageFrame(query:String) = current.takeIf { destination }
+    fun xResultDestination(query:String) = if (destination) XSearchEvidence.Destination.RESULTS else null
+    fun xCollect(query:String):Int {
+        when (mode) {
+            "post","carry" -> current = frame(card(image(), id="67890"))
+            "author" -> current = frame(card(image(), author="b"))
+            "body" -> current = frame(card(image(), body="other"))
+            "media" -> current = frame(card(image(label=url+"b")))
+            "rotation" -> current = initial.copy(rotation=1)
+            "window" -> current = initial.copy(windowId=2)
+            "viewport" -> current = initial.copy(viewport=initial.viewport.copy(top=1))
+            "missing" -> current = null
+            "package" -> destination = false
+            "stop" -> xResearchActive = false
+            "cancel" -> running!!.cancel()
+            "newJob" -> xResearchToken++
+            "likes" -> current = frame(card(image(), likes=3))
+            "alias" -> current = frame(card(image(label=url+".jpg?name=small")))
+            "windowNotice" -> notifyChange(Event(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,"other"))
+            "notice" -> { current = frame(card(image(),id="67890")); notifyChange(); current = initial }
+            "silent" -> { current = frame(card(image(),id="67890")); current = initial }
+        }
+        return 1
+    }
+    val message = this
+    var text = ""
+    fun location() = ""
+    val log = this
+    fun record(event:String, value:String) {
+        if (event=="screen_capture" && mode=="leave") destination=false
+    }
+    fun takeScreenshot(display:Int, executor:Int, cb:AccessibilityService.TakeScreenshotCallback) {
+        captures++
+        if(mode=="earlyStop") xResearchActive=false
+        if(mode=="old") xResearchToken++
+        if(mode=="failure") { cb.onFailure(1); return }
+        if(mode=="during") current=frame(card(image(), id="67890"))
+        if(mode=="late" || (mode=="parallel" && captures==1)) { late=cb; return }
+        val pixel = if(mode in listOf("pixels","post","during") || (captures==2 && mode=="different")) 2 else 1
+        cb.onSuccess(AccessibilityService.ScreenshotResult(pixel))
+        if(mode=="duplicate") cb.onSuccess(AccessibilityService.ScreenshotResult(2))
+    }
+    init { contentResolver.onUpdate = {
+        if(mode=="slow") Thread.sleep(100)
+        if(mode=="after") current=frame(card(image(),id="67890"))
+        if(mode=="during") current=initial
+        if(mode=="stopSaving") xResearchActive=false
+    } }

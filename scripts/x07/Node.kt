@@ -8,6 +8,8 @@ class AccessibilityNodeInfo(
     val children: List<AccessibilityNodeInfo> = emptyList()
 ) {
     val packageName = "com.twitter.android"
+    val windowId = 1
+    val isClickable = false
     val isVisibleToUser = true
     val isPassword = false
     val isEditable = false

@@ -20,11 +20,13 @@ fun main() {
         for ((label, root) in listOf("mixed" to mixed, "split" to split, "good" to good, "repeat" to good, "nested" to nested, "broken" to broken)) {
             val rows = XAccessibilityCollector.collectVerified(root)
             val anchors = requireNotNull(XAccessibilityCollector.collectImageAnchors(root))
+            val frame = XImageAssociationGuard.Frame(1, 0, XImageAssociationGuard.Box(0, 0, 100, 100), anchors)
+            val accepted = XImageAssociationGuard.associate(frame, frame, 100, 100)
             val write = memory.saveVerified(rows)
             println("$label rows=${rows.size} anchors=${anchors.size} $write")
             if (System.getenv("BASELINE") == null) {
                 check(rows.size == if (label in listOf("mixed", "split")) 0 else 1)
-                check(anchors.map { it.postId } == if (label in listOf("good", "repeat")) listOf("11111") else emptyList())
+                check(accepted.map { it.postId } == if (label in listOf("good", "repeat")) listOf("11111") else emptyList())
                 check(write == PopularPostMemory.VerifiedWrite(if (label == "good") 1 else 0))
             }
         }
