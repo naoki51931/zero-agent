@@ -29,6 +29,11 @@ class CharacterDraftActivity : Activity() {
     private lateinit var body: LinearLayout
     private lateinit var store: CharacterDraftStore
     private var pendingId: String? = null
+    private var displayedSeaArtStatus = ""
+    private fun seaArtStatus(): String {
+        val settings = LocalSettings(this)
+        return settings.get("seaartPendingState") + "|" + settings.get("seaartLastError")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,8 +54,8 @@ class CharacterDraftActivity : Activity() {
             val result = SeaArtDownloadImporter.scan(this@CharacterDraftActivity)
             if (result.status == "imported") {
                 notify("SeaArt画像を投稿待ちへ自動登録: " + result.detail)
-                render()
             }
+            if (result.status == "imported" || displayedSeaArtStatus != seaArtStatus()) render()
         }
     }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
@@ -62,6 +67,7 @@ class CharacterDraftActivity : Activity() {
     }
     private fun notify(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
     private fun render() {
+        displayedSeaArtStatus = seaArtStatus()
         body.removeAllViews()
         body.addView(label("SeaArt画像生成・投稿準備", 22f))
         body.addView(label("Xで抽出した未検証のいいね数からAIがオリジナルのアニメキャラ案を選びます。いいね数の予測は保証されません。"))
@@ -199,12 +205,14 @@ class CharacterDraftActivity : Activity() {
                 settings.put("seaartPostCopyUris", "")
                 settings.put("seaartXHandoffReady", "")
                 settings.put("seaartLastError", "")
+                settings.put("seaartPromptFocusTapAt", "")
+                settings.put("seaartComposerTapAt", "")
                 settings.put("seaartActionLog", "SeaArt自動操作開始: 下部の創作タブを優先\nChrome起動を要求しました。画面イベント待機中\n")
                 settings.put("seaartPendingState", "awaiting_create")
                 settings.put("seaartPendingSince", System.currentTimeMillis().toString())
                 notify("SeaArtで創作→モデル→LoRA→生成を自動操作します。ログイン済みであることを確認してください")
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")))
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.seaart.ai/ja/")).setPackage("com.android.chrome"))
                 } catch (e: Exception) {
                     settings.put("seaartPendingState", "")
                     settings.put("seaartActionLog", settings.get("seaartActionLog") + "Chrome起動失敗: " + e.javaClass.simpleName + "\\n")
