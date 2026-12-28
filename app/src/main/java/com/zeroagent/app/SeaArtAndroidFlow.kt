@@ -12,7 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
  * No coordinate taps: an unknown UI leaves the workflow pending for inspection.
  */
 class SeaArtAndroidFlow(private val service: AccessibilityService) {
-    private val settings get() = LocalSettings(service)
+    private val settings by lazy { LocalSettings(service) }
     private val irreversibleStep get() = SeaArtIrreversibleStep(
         readState = { settings.get("seaartPendingState") },
         persist = { writes -> settings.putAllDurably(*writes) },
@@ -30,13 +30,17 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
 
     suspend fun advance() {
         var state = settings.get("seaartPendingState")
-        if (state.isBlank()) return
+        if (state !in SeaArtObservationPolicy.navigationStates) return
         val since = settings.get("seaartPendingSince").toLongOrNull() ?: 0L
         if (since <= 0 || System.currentTimeMillis() - since > 15 * 60_000L) {
             if (state in setOf("awaiting_download", "awaiting_download_detail", "awaiting_image_download_menu")) {
                 settings.put("seaartLastError", "今回の画像または保存を確認できず時間切れです。自動再送は行いません")
                 settings.put("seaartPendingState", "generation_result_unknown")
-            } else if (!state.endsWith("_unknown")) settings.put("seaartPendingState", "")
+            } else {
+                val prior = settings.get("seaartLastError")
+                settings.put("seaartLastError", "SeaArt操作が時間切れです ($state): " + prior)
+                settings.put("seaartPendingState", "")
+            }
             return
         }
         // No LoRA requested: this is a configuration decision, not a UI
@@ -49,13 +53,20 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             // Continue in this pass if Chrome's editor is accessible.
         }
         val root = service.rootInActiveWindow ?: run { trace("rootInActiveWindow=null state=$state"); return }
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        val resultNodes = mutableListOf<AccessibilityNodeInfo>()
         try {
             if (root.packageName?.toString() != "com.android.chrome") return
-            val nodes = mutableListOf<AccessibilityNodeInfo>()
             fun walk(node: AccessibilityNodeInfo, depth: Int) {
-                if (depth > 40 || nodes.size >= 2500) return
+                if (depth > 40 || nodes.size >= 2500) {
+                    if (node !== root) node.recycle()
+                    return
+                }
                 nodes.add(node)
-                for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
+                for (i in 0 until node.childCount) {
+                    if (nodes.size >= 2500) break
+                    node.getChild(i)?.let { walk(it, depth + 1) }
+                }
             }
             walk(root, 0)
             if (nodes.none { label(it).contains("SeaArt", true) || label(it).contains("seaart.ai", true) }) { trace("SeaArt marker missing state=$state nodes=${nodes.size}"); return }
@@ -314,6 +325,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     for (index in 0 until parent.childCount) {
                         val child = parent.getChild(index)
                         if (child == null) { unknown = true; continue }
+                        resultNodes.add(child)
                         if (child.className?.toString()?.contains("Image", true) == true) {
                             if (!child.isVisibleToUser) unknown = true
                             else images.add(child to resultAsset(child))
@@ -463,9 +475,8 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         (if (rect.height() >= 30) 0 else 100000000) +
                             rect.width() * rect.height()
                     }
-                    val focused = candidates.any { it.isFocused }
                     val lastTap = settings.get("seaartComposerTapAt").toLongOrNull() ?: 0L
-                    if (!focused && composerBar != null &&
+                    if (SeaArtObservationPolicy.shouldOpenComposer(candidates.size) && composerBar != null &&
                         System.currentTimeMillis() - lastTap > 1800L) {
                         val rect = Rect()
                         composerBar.getBoundsInScreen(rect)
@@ -533,27 +544,36 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                                 (normalized.length >= prompt.length || normalized.endsWith("…")))
                     }
                     if (promptNode == null) {
+                        settings.put("seaartLastError", "プロンプトの入力欄を確認できません")
                         trace("prompt field missing; visible editable candidates=0")
                         return
                     }
                     val current = promptNode.text?.toString().orEmpty()
                     if (matchesPrompt(current)) {
+                        settings.put("seaartLastError", "")
                         trace("prompt already visible in composer; proceed")
                         next("awaiting_generate")
                         return
                     }
                     // Contenteditable fields in Chrome sometimes reject SET_TEXT
                     // until focused. Never type into the address/search bar.
-                    if (!promptNode.isFocused) {
+                    val focusTapAt = settings.get("seaartPromptFocusTapAt").toLongOrNull() ?: 0L
+                    if (SeaArtObservationPolicy.shouldTapPromptForFocus(promptNode.isFocused, focusTapAt, System.currentTimeMillis())) {
                         val tapped = click(promptNode)
                         trace("prompt editable tap=$tapped; waiting for focus")
-                        if (tapped) return
+                        if (tapped) {
+                            settings.put("seaartPromptFocusTapAt", System.currentTimeMillis().toString())
+                            return
+                        }
                     }
                     promptNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                     val entered = type(promptNode, prompt)
                     trace("prompt SET_TEXT=$entered currentLength=${current.length} targetLength=${prompt.length}")
-                    if (entered) next("awaiting_prompt_confirmation")
-                    else {
+                    if (entered) {
+                        settings.put("seaartLastError", "")
+                        next("awaiting_prompt_confirmation")
+                    } else {
+                        settings.put("seaartLastError", "プロンプト入力を受け付けません。入力欄を再確認中")
                         click(promptNode)
                         trace("prompt field focused for retry")
                     }
@@ -571,9 +591,11 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         }
                     }
                     if (verified && prompt.isNotBlank()) {
+                        settings.put("seaartLastError", "")
                         trace("prompt confirmed in composer")
                         next("awaiting_generate")
                     } else {
+                        settings.put("seaartLastError", "入力したプロンプトを確認できません。生成せず再確認中")
                         trace("prompt not confirmed in accessibility tree; retry editor without generating")
                         next("awaiting_editor")
                     }
@@ -690,11 +712,16 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         } else trace("generate not found: labeled=${labeled.size} fallback=${fallback.size} composer=${promptBar != null}")
                         return
                     }
-                    if (!onCreatePage || generationBusy) return
+                    if (!onCreatePage || generationBusy) {
+                        settings.put("seaartLastError", if (!onCreatePage) "画像創作画面を確認できません" else "SeaArtの生成処理が終了するのを待っています")
+                        return
+                    }
                     val observed = observedResultGrid()
                     val baseline = SeaArtGenerationEvidence.baseline(observed?.first)
                     if (observed == null || baseline == null) {
-                        settings.put("seaartLastError", "生成前の結果一覧を識別できません。誤保存防止のため自動生成を保留します")
+                        val reason = "生成前の結果一覧を識別できません。誤保存防止のため自動生成を保留します"
+                        if (settings.get("seaartLastError") != reason) trace(reason)
+                        settings.put("seaartLastError", reason)
                         return
                     }
                     val submitBounds = pairedBounds ?: generate?.let(::generateBounds) ?: return
@@ -716,6 +743,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                             .addStroke(GestureDescription.StrokeDescription(path, 0, 120)).build(), null, null)
                     } else clickOnce(generate) }
                     if (accepted == null) return
+                    if (accepted) settings.put("seaartLastError", "")
                     trace("generate action accepted=$accepted; not yet verified")
                     if (!accepted) settings.put("seaartLastError", "生成操作の結果が不明です。自動再送は行いません")
                 }
@@ -790,6 +818,10 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     if (sent) next("awaiting_image_download_menu")
                 }
             }
-        } finally { root.recycle() }
+        } finally {
+            resultNodes.forEach { it.recycle() }
+            nodes.asReversed().forEach { if (it !== root) it.recycle() }
+            root.recycle()
+        }
     }
 }
