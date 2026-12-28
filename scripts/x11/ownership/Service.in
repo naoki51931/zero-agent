@@ -19,6 +19,8 @@ internal class ChromeAssistService(val mode:String, val rootInActiveWindow:Acces
     val contentResolver=Resolver(mode)
     val mainExecutor=1
     val xVerifiedMemory=PopularPostMemory()
+    val message=this
+    var text=""
     var updated=0
     val xResearchMemory=this
     var xResearchToken=1

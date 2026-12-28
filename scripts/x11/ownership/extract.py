@@ -18,7 +18,14 @@ stub = Path('../delay/Delay.kt').read_text().split('fun main()')[0]
 (out/'Platform.kt').write_text(stub.replace('object XSearchEvidence { enum class Destination { RESULTS } }',''))
 mem = (d/'PopularPostMemory.kt').read_text()
 probe = Path('../Probe.kt').read_text()
-(out/'Posts.kt').write_text(probe.split('// Unused')[0]+'''
+integrated = (d/'PostArrayReader.kt').is_file()
+if integrated:
+    # Use the actual #288 store in the integrated tree, not a simplified merge stub.
+    (out/'PopularPostMemory.kt').write_text(mem)
+    (out/'PostArrayReader.kt').write_text((d/'PostArrayReader.kt').read_text())
+    (out/'Posts.kt').write_text(probe.split('// Unused')[0]+take(probe,'object XPostExtractor','fun main('))
+else:
+    (out/'Posts.kt').write_text(probe.split('// Unused')[0]+'''
 class PopularPostMemory {
     private val maxPosts=500
     var rows = listOf<Post>()
@@ -28,6 +35,10 @@ class PopularPostMemory {
 take(mem,'    data class VerifiedWrite','    @Synchronized\n    fun saveAll')+
 '}\n'+take(probe,'object XPostExtractor','fun main('))
 caller = Path("Service.in").read_text()
+if integrated:
+    caller = caller.replace("PopularPostMemory()", "PopularPostMemory(this)")
+caller += "    val integratedStorage = " + str(integrated).lower() + "\n"
+caller += "    fun verifiedRows() = xVerifiedMemory." + ("popular(limit = 500)" if integrated else "rows") + "\n"
 caller += service("    private fun xNodes(", "    private fun xSearchObservation")
 caller += service("    private fun xCollectVerified(", "    /** Scroll a visible")
 caller += service("    private fun hasRelevantResult", "    private fun startXResearch")
@@ -41,7 +52,7 @@ caller += '''
         queries@ for(i in 1..1) {
             for(page in 1..1) {
 '''
-caller += service("                    if (!xResearchActive || token != xResearchToken) break\n                    if (xResultDestination(query)","                        val candidateLabels = xEvidenceLabels")
+caller += service("                    if (!xResearchActive || token != xResearchToken) break\n                    if (xResultDestination(query)","                        val candidateLabels = xEvidenceLabels").replace("return@launch", "break@queries")
 caller += '''
                         updated=identified.updated
                     }

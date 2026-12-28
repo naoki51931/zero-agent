@@ -28,7 +28,7 @@ object XAccessibilityCollector {
             if (depth > 24 || examined++ >= 900 || !node.isVisibleToUser || node.isEditable ||
                 node.packageName?.toString() != "com.twitter.android" || node.windowId != window || credential(node)) return
             val resource = node.viewIdResourceName.orEmpty()
-            if (XPostRecordEvidence.isPostCard(resource)) {
+            if (XPostRecordEvidence.isCard(resource)) {
                 XPostRecordEvidence.fromCard(resource, node.text?.toString().orEmpty(),
                     node.contentDescription?.toString().orEmpty())?.let(records::add)
             }
@@ -80,7 +80,8 @@ object XAccessibilityCollector {
                 val owner = post?.takeIf {
                     XPostRecordEvidence.mediaLeaf(resource, type, node.childCount) &&
                         (description.lineSequence() + rawText.lineSequence()).none {
-                            it.trim() in quoteLabels || XPostRecordEvidence.status(it) != null
+                            it.trim() in quoteLabels || XPostRecordEvidence.hasStatusHint(it) ||
+                                XPostRecordEvidence.status(it) != null
                         }
                 }
                 // Retain every distinct competitor, including vetoes, within the frame budget.

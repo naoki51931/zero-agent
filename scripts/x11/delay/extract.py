@@ -22,7 +22,7 @@ print("""
         queries@ for (i in 1..1) {
             for (page in 1..2) {
 """)
-print(section("                    // A text-only gate", "                        val identified = xCollectVerified"))
+print(section("                    // A text-only gate", "                        val identified = "))
 print("                        downstream++; break")
 if "private val xCaptures" in s:
     print(section("                    } else {\n                        incomplete = true\n                        log.record(\"research_stopped\", \"association_unconfirmed", "                    memory.record(\"x.com\", query, \"read-results"))

@@ -28,6 +28,19 @@ class XImageOwnershipTest {
         assertFalse(XPostRecordEvidence.mediaLeaf("", "ImageView", 1))
     }
 
+    @Test fun mixedStatusHintsVetoMediaOwnershipEvenWhenNotAValidStatus() {
+        val bad = listOf(
+            "http://x.com/a/status/12345",
+            "https://x.com/a/status/12345?other=https%3A%2F%2Fx.com%2Fb%2Fstatus%2F67890",
+            "quoted /status/67890"
+        )
+        for (value in bad) {
+            assertTrue(XPostRecordEvidence.hasStatusHint(value))
+            assertTrue(XPostRecordEvidence.status(value) == null)
+        }
+        assertFalse(XPostRecordEvidence.hasStatusHint("https://pbs.twimg.com/media/Example_123"))
+    }
+
     @Test fun focusedInputWithoutReadableHintStillBlocksResults() {
         val nodes = listOf(
             XSearchEvidence.Node(editable = true, focused = true),

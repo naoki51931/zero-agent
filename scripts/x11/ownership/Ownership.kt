@@ -16,10 +16,11 @@ fun main(args:Array<String>) = runBlocking {
         val observed=frame(root)
         val direct=XImageAssociationGuard.associate(observed,observed,100,100)
         val s=ChromeAssistService(name,root)
+        try {
         s.runPage()
         val rows=JSONArray(s.data)
         val owners=(0 until rows.length()).joinToString(",") { rows.getJSONObject(it).getString("postId") }
-        val ids=s.xVerifiedMemory.rows.joinToString(","){it.id}
+        val ids=s.verifiedRows().joinToString(","){it.id}
         if(name=="sibling" && rows.length()==1)
             check(rows.getJSONObject(0).getString("mediaHash")==XImageAssociationGuard.mediaHash(url+"b"))
         if(name=="slots32") check(observed?.anchors?.size==32)
@@ -28,8 +29,9 @@ fun main(args:Array<String>) = runBlocking {
         val resolver=s.contentResolver
         println("$kind $name want=[$expect] owner=[$owners] verified=${posts.size} slots=${observed?.anchors?.size} direct=${direct.size} posts=[$ids] update=${s.updated} capture=${s.captures} insert=${resolver.inserts} stream=${resolver.streams} delete=${resolver.deletes} put=${s.writes} reads=$reads pixel=${resolver.pixel}")
         if(owners!=expect || reads!=0 || s.updated!=0 || resolver.deletes!=0) errors++
-        if(kind=="normal" && (posts.size!=s.xVerifiedMemory.rows.size || s.captures!=1 || resolver.streams!=1)) errors++
+        if(kind=="normal" && (posts.size!=s.verifiedRows().size || s.captures!=1 || resolver.streams!=1)) errors++
         if(kind=="reject" && direct.isNotEmpty()) errors++
+        } finally { s.filesDir.deleteRecursively() }
     }
     for(id in listOf("tweet","tweet_card","tweet_container","tweet_root")) {
         test("reject",id,card(missing(id)))
@@ -91,5 +93,21 @@ fun main(args:Array<String>) = runBlocking {
     test("budget","deep25",card((1..24).fold(image()){n,_->wrapper(prefix+"layout",n)}))
     test("budget","node901",card(image(),*Array(897){Node()}))
     test("budget","null",card(image(),null))
-    if(args.isEmpty()) check(errors==0)
+    if(args.isEmpty()) {
+        val corrupt = ChromeAssistService("corruptStore",wrapper("",Node(prefix+"search_results_header","Search results for test"),card(image())))
+        try {
+            if(corrupt.integratedStorage) {
+                test("reject","mixedUrlOnImage",card(image(label="$url\nhttp://x.com/b/status/67890")))
+                test("mixed","mixedUrlNested",card(card(image(),id="67890").apply {
+                    label += "\nhttp://x.com/c/status/98765"
+                },second()),"12345")
+                val file = java.io.File(corrupt.filesDir,"popular_x_posts.json")
+                val invalid = "[broken"
+                file.writeText(invalid)
+                corrupt.runPage()
+                check(file.readText()==invalid && corrupt.text.contains("投稿記録"))
+            }
+        } finally { corrupt.filesDir.deleteRecursively() }
+        check(errors==0)
+    }
 }
