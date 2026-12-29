@@ -71,3 +71,5 @@ README.mdの現状と残作業を基準とする。既存Androidアプリを段�
 - G2 #289 の子カード所有権は scripts/x11/ownership で実 collector と撮影 caller を比較する。所有者不明の媒体も重複・重なり・上限・前後比較に残す。結果観測では入力内容を読まず、入力フォーカス中は結果を確定しない。Android の resource 名と Web の article 構造を混同しない。
 
 - #288 統合後の #289 は混在URL拒否と投稿記録保護を維持する。#290 との読取・撮影統合は別の回帰確認を要する。
+
+- S08/S09：SeaArtNavigationTest と SeaArtLoraTest は現在URL、復帰上限、明示選択・適用証拠の合成JVM試験。実SeaArtのアクセシビリティ階層を保証しない。復帰は同じ実行でBack最大1回、15秒。未知の生成結果は復帰対象外。

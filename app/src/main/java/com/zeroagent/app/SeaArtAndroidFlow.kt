@@ -43,6 +43,30 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             }
             return
         }
+        // A return deadline is independent of Chrome events and accessibility-root availability.
+        val run = settings.get("seaartPendingSince")
+        fun stopReturn() {
+            val reason = "創作画面への復帰を確認できません。SeaArtの創作画面を手動で確認してください。新たな生成は送信しません"
+            settings.put("seaartLastError", reason)
+            settings.put("seaartPendingState", "editor_return_failed")
+            trace(reason)
+        }
+        fun returnStart(): Long {
+            if (settings.get("seaartReturnRun") != run) {
+                val now = System.currentTimeMillis()
+                if (!settings.putAllDurably("seaartReturnRun" to run, "seaartReturnAt" to now.toString(),
+                        "seaartReturnBackSent" to "")) return 0L
+                return now
+            }
+            return settings.get("seaartReturnAt").toLongOrNull() ?: 0L
+        }
+        if (state in SeaArtNavigation.returnStates) {
+            val started = returnStart()
+            if (started <= 0L || System.currentTimeMillis() - started !in 0 until SeaArtNavigation.RETURN_LIMIT_MS) {
+                stopReturn()
+                return
+            }
+        }
         // No LoRA requested: this is a configuration decision, not a UI
         // interaction. Skip before accessing Chrome's accessibility root,
         // which can be null while the IME/keyboard is active.
@@ -57,15 +81,22 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
         val resultNodes = mutableListOf<AccessibilityNodeInfo>()
         try {
             if (root.packageName?.toString() != "com.android.chrome") return
-            fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            val parents = mutableListOf<Int>()
+            var complete = true
+            fun walk(node: AccessibilityNodeInfo, depth: Int, parent: Int = -1) {
                 if (depth > 40 || nodes.size >= 2500) {
+                    complete = false
                     if (node !== root) node.recycle()
                     return
                 }
+                val index = nodes.size
                 nodes.add(node)
+                parents.add(parent)
                 for (i in 0 until node.childCount) {
-                    if (nodes.size >= 2500) break
-                    node.getChild(i)?.let { walk(it, depth + 1) }
+                    if (nodes.size >= 2500) { complete = false; break }
+                    val child = node.getChild(i)
+                    if (child == null) complete = false
+                    else walk(child, depth + 1, index)
                 }
             }
             walk(root, 0)
@@ -148,7 +179,15 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             }
             // Chrome may truncate the address bar. The creation editor also exposes
             // a top model selector and image-generation controls; the home feed does not.
-            val urlConfirmed = nodes.any { label(it).contains("/create/image", true) }
+            val addresses = nodes.filter {
+                it.isVisibleToUser && !it.isPassword && it.windowId == root.windowId &&
+                    it.viewIdResourceName == "com.android.chrome:id/url_bar"
+            }
+            val address = addresses.singleOrNull()?.takeUnless { it.isFocused }?.text?.toString()
+            val page = SeaArtNavigation.page(address)
+            val urlConfirmed = page == SeaArtNavigation.Page.EDITOR
+            if (page == SeaArtNavigation.Page.OTHER || addresses.size > 1 ||
+                addresses.any { it.isFocused }) return
             val topModel = nodes.any { inHeader(it) &&
                 Regex("(?i).*(GR-Illustrious|モデル|checkpoint|civedgemix|cityedgemix|model).*").matches(label(it)) }
             val editorControls = nodes.any { it.isVisibleToUser &&
@@ -157,30 +196,40 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
             // while creation controls appear below. Chrome's URL node may be
             // truncated, so require both independent visual landmarks.
             val editorConfirmed = topModel && editorControls
-            val onCreatePage = urlConfirmed || editorConfirmed
-            val onModelDetailPage = nodes.any { label(it).contains("/models/detail/", true) }
-            if (onModelDetailPage && state in setOf("awaiting_model_menu", "awaiting_model_choice",
-                    "awaiting_lora_menu", "awaiting_lora_choice", "awaiting_editor")) {
-                trace("model detail page detected; returning to creation editor without selecting model")
-                settings.put("seaartModelConfirmed", "")
-                settings.put("seaartLastError", "モデル詳細ページへ移動しました。創作画面に戻ってモデルを確認します")
-                val back = nodes.firstOrNull { node ->
-                    val bounds = Rect()
-                    node.getBoundsInScreen(bounds)
-                    node.isVisibleToUser && bounds.centerY() < service.resources.displayMetrics.heightPixels * 0.18f &&
-                        Regex("(?i).*(戻る|back).*").matches(label(node))
+            val onCreatePage = SeaArtNavigation.editor(page, editorConfirmed)
+            if (page == SeaArtNavigation.Page.DETAIL && state in SeaArtNavigation.detailRecoveryStates) {
+                // One recovery per run. Never treat clicking a linked model card as application.
+                if (settings.get("seaartReturnRun") == run) {
+                    stopReturn()
+                    return
                 }
-                if (!click(back)) service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                val started = returnStart()
+                if (started <= 0L) { stopReturn(); return }
+                settings.put("seaartModelConfirmed", "")
+                settings.put("seaartLastError", "モデル詳細ページへ移動しました。創作画面への復帰を確認します")
                 settings.put("seaartPendingState", "awaiting_editor_return")
-                return
+                state = "awaiting_editor_return"
+                trace("confirmed Chrome detail address; begin bounded editor return")
             }
-            if (state == "awaiting_editor_return") {
-                if (onCreatePage) {
-                    trace("returned to editor; verify requested model before continuing")
-                    settings.put("seaartModelConfirmed", "")
-                    settings.put("seaartLastError", "")
-                    settings.put("seaartPendingState", "awaiting_model_verification")
-                } else trace("waiting for return to editor")
+            if (state in SeaArtNavigation.returnStates) {
+                val started = returnStart()
+                when (SeaArtNavigation.recovery(page, onCreatePage,
+                        settings.get("seaartReturnBackSent") == "yes", System.currentTimeMillis() - started)) {
+                    SeaArtNavigation.ReturnStep.RESUME -> {
+                        settings.put("seaartModelConfirmed", "")
+                        settings.put("seaartLastError", "")
+                        next("awaiting_model_verification")
+                        trace("creation editor returned; rechecking requested model")
+                    }
+                    SeaArtNavigation.ReturnStep.BACK -> {
+                        // Reserve before dispatch, including process death. No arbitrary link or repeated Back.
+                        if (!settings.putAllDurably("seaartReturnBackSent" to "yes")) { stopReturn(); return }
+                        val accepted = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                        trace("verified detail return Back accepted=$accepted; waiting for editor proof")
+                    }
+                    SeaArtNavigation.ReturnStep.WAIT -> Unit
+                    SeaArtNavigation.ReturnStep.STOP -> stopReturn()
+                }
                 return
             }
             if (state in setOf("awaiting_create", "awaiting_create_navigation")) {
@@ -228,35 +277,6 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 trace("fallback gesture dispatched=$dispatched (navigation unverified)")
                 return dispatched
             }
-            val onModelDetail = nodes.any { label(it).contains("/models/detail", true) }
-            if (onModelDetail && state in setOf("awaiting_model_menu", "awaiting_model_choice", "awaiting_model_verification")) {
-                trace("model detail opened, not model applied; returning to editor")
-                settings.put("seaartModelConfirmed", "")
-                next("awaiting_model_recovery")
-                service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-                return
-            }
-            if (state == "awaiting_model_recovery") {
-                if (onCreatePage) {
-                    trace("returned to creation editor")
-                    next("awaiting_model_verification")
-                } else trace("waiting for creation editor after model detail")
-                return
-            }
-            if (state == "awaiting_model_verification") {
-                if (!onCreatePage) { trace("model verification waiting for editor"); return }
-                val target = settings.get("seaartPendingModel").ifBlank { "GR-Illustrious 3in1" }
-                if (nodes.any { inHeader(it) && label(it).contains(target, true) }) {
-                    trace("model verified in creation editor header: " + target.take(60))
-                    settings.put("seaartModelConfirmed", settings.get("seaartPendingSince"))
-                    next("awaiting_lora_menu")
-                } else {
-                    trace("model not verified in creation editor; stopped")
-                    settings.put("seaartLastError", "画像創作画面で指定モデルを確認できません")
-                    next("model_verification_failed")
-                }
-                return
-            }
             // The user may choose the checkpoint manually. The editor's top
             // model label is authoritative for this opt-in workflow; do not
             // click model result cards, which open /models/detail instead.
@@ -296,6 +316,12 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                 trace("editor recovered, model not yet confirmed: $state -> awaiting_model_menu")
                 state = "awaiting_model_menu"
                 settings.put("seaartPendingState", state)
+            }
+            if (state == "awaiting_model_verification") {
+                // Header confirmation above handles split model titles too.
+                settings.put("seaartLastError", "復帰後の指定モデルを確認できません。創作画面で選択してください")
+                next("awaiting_model_choice_review")
+                return
             }
             val generationBusy = nodes.any { it.isVisibleToUser &&
                 Regex("(?i)^(generating(?: image)?(?:\\.\\.\\.)?|画像を生成中|生成中|作成中)$").matches(label(it)) }
@@ -337,6 +363,84 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     label(container).lowercase(java.util.Locale.ROOT),
                     !unknown && images.size == expected, images.map { it.second }
                 ) to images
+            }
+
+            val lora = settings.get("seaartPendingLora")
+            fun currentRun(): Boolean {
+                if (!SeaArtLora.active(since, System.currentTimeMillis(),
+                        settings.get("seaartPendingState") == state &&
+                        settings.get("seaartPendingSince") == run &&
+                        settings.get("seaartPendingLora") == lora)) return false
+                val latest = service.rootInActiveWindow ?: return false
+                return try { latest == root && latest.windowId == root.windowId } finally {
+                    if (latest !== root) latest.recycle()
+                }
+            }
+            if (state in SeaArtLora.guarded && lora.isNotBlank()) {
+                if (!currentRun()) return
+                val key = "$run/$state"
+                val attempt = if (settings.get("seaartLoraPhase") == key)
+                    (settings.get("seaartLoraAttempts").toIntOrNull() ?: 0) + 1 else 1
+                fun stopLora() {
+                    if (!currentRun()) return
+                    settings.put("seaartLastError", "指定LoRAの選択状態を確認できません。創作画面でモデルとLoRAを確認してください。生成は保留します")
+                    next("lora_unverified")
+                }
+                val snapshot = if (!complete || page != SeaArtNavigation.Page.EDITOR) emptyList() else nodes.mapIndexed { index, n ->
+                    val bounds = Rect()
+                    n.getBoundsInScreen(bounds)
+                    SeaArtLora.Node(
+                        parents[index], if (n.isEditable && n.viewIdResourceName != "com.android.chrome:id/url_bar")
+                            n.contentDescription?.toString().orEmpty() else if (n.viewIdResourceName == "com.android.chrome:id/url_bar")
+                            n.text?.toString().orEmpty() else label(n),
+                        usable = n.isVisibleToUser && n.isEnabled && !n.isPassword &&
+                            n.windowId == root.windowId && !bounds.isEmpty &&
+                            bounds.intersects(0, 0, service.resources.displayMetrics.widthPixels, screenHeight),
+                        button = n.isClickable && n.className?.toString() == "android.widget.Button",
+                        editable = n.isEditable, selected = n.isSelected || n.isChecked,
+                        web = n.className?.toString() == "android.webkit.WebView",
+                        address = n.viewIdResourceName == "com.android.chrome:id/url_bar",
+                        focused = n.isFocused
+                    )
+                }
+                // A modal may already be open after recovery. Use only the same
+                // independently validated selector contract; never click a detail link.
+                val step = SeaArtLora.decideAfterReturn(state, lora, snapshot, attempt, currentRun())
+                when (step) {
+                    SeaArtLora.Step.Stop -> { stopLora(); return }
+                    SeaArtLora.Step.Wait -> {
+                        settings.put("seaartLoraPhase", key)
+                        settings.put("seaartLoraAttempts", attempt.toString())
+                        settings.put("seaartLastError", "指定LoRAの選択画面または適用状態を確認中 ($attempt/${SeaArtLora.LIMIT})")
+                        return
+                    }
+                    is SeaArtLora.Step.Click -> {
+                        if (!currentRun()) return
+                        // Reserve the next observation state before dispatch. A changed
+                        // root after a successful click must not cause a second click.
+                        if (!settings.putAllDurably("seaartPendingState" to step.acceptedState)) {
+                            stopLora()
+                            return
+                        }
+                        val accepted = nodes[step.index].performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        trace("LoRA control click accepted=$accepted; awaiting independent verification")
+                        if (!accepted && settings.get("seaartPendingSince") == run &&
+                            settings.get("seaartPendingState") == step.acceptedState) {
+                            settings.put("seaartLastError", "LoRA選択操作を確認できません。生成を保留します")
+                            settings.put("seaartPendingState", "lora_unverified")
+                        }
+                        return
+                    }
+                    SeaArtLora.Step.Verified -> {
+                        if (!currentRun() || !modelInEditorHeader) { stopLora(); return }
+                        settings.put("seaartLastError", "")
+                        if (state in setOf(SeaArtLora.MENU, SeaArtLora.CHOICE, SeaArtLora.VERIFY)) {
+                            next(SeaArtLora.EDITOR)
+                            return
+                        }
+                    }
+                    SeaArtLora.Step.Skip -> return
+                }
             }
 
             when (state) {
@@ -410,37 +514,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                     trace("waiting for manual model selection in creation editor")
                     return
                 }
-                "awaiting_lora_menu" -> {
-                    val lora = settings.get("seaartPendingLora")
-                    if (lora.isBlank()) {
-                        trace("LoRA not requested; continue to prompt")
-                        next("awaiting_editor")
-                    } else {
-                        val control = nodes.firstOrNull { it.isVisibleToUser &&
-                            Regex("(?i).*(lora|ローラ).*").matches(label(it)) && !it.isEditable }
-                        if (click(control)) {
-                            trace("opened LoRA selector")
-                            next("awaiting_lora_choice")
-                        } else trace("LoRA selector not found")
-                    }
-                }
-                "awaiting_lora_choice" -> {
-                    val lora = settings.get("seaartPendingLora")
-                    if (lora.isBlank()) { next("awaiting_editor"); return }
-                    val option = nodes.firstOrNull { it.isVisibleToUser &&
-                        label(it).contains(lora, true) && !it.isEditable }
-                    if (click(option)) {
-                        trace("selected LoRA option: ${lora.take(60)}")
-                        next("awaiting_editor")
-                    } else {
-                        val search = nodes.firstOrNull { it.isEditable && it.isVisibleToUser &&
-                            Regex("(?i).*(search lora|loraを検索|LoRA検索).*").matches(label(it)) }
-                        if (search != null) {
-                            type(search, lora)
-                            trace("searched LoRA: ${lora.take(60)}")
-                        } else trace("LoRA option/search not found")
-                    }
-                }
+                SeaArtLora.MENU, SeaArtLora.CHOICE, SeaArtLora.VERIFY -> next(SeaArtLora.EDITOR)
                 "awaiting_editor" -> {
                     val prompt = settings.get("seaartPendingPrompt")
                     if (prompt.length !in 20..3500) { next("invalid_prompt"); return }
@@ -724,6 +798,7 @@ class SeaArtAndroidFlow(private val service: AccessibilityService) {
                         settings.put("seaartLastError", reason)
                         return
                     }
+                    if (lora.isNotBlank() && !currentRun()) return
                     val submitBounds = pairedBounds ?: generate?.let(::generateBounds) ?: return
                     // Persist intent before dispatch: an interruption must not retry the submission.
                     val accepted = irreversibleStep.run(

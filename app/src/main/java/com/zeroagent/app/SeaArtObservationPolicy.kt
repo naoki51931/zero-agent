@@ -6,7 +6,7 @@ internal object SeaArtObservationPolicy {
         "awaiting_create", "awaiting_create_navigation", "awaiting_model_menu",
         "awaiting_model_choice", "awaiting_model_choice_review", "awaiting_model_recovery",
         "awaiting_model_verification", "awaiting_editor_return", "awaiting_lora_menu",
-        "awaiting_lora_choice", "awaiting_editor", "awaiting_prompt_confirmation",
+        "awaiting_lora_choice", SeaArtLora.VERIFY, "awaiting_editor", "awaiting_prompt_confirmation",
         "awaiting_generate", "awaiting_download", "awaiting_download_detail",
         "awaiting_image_download_menu"
     )
